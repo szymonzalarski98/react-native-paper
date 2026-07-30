@@ -15,10 +15,11 @@ backgrounds (FAB, loading indicators, buttons) and morphed between on interactio
    (`android.graphics.Path`/`Canvas`, `CAShapeLayer`/`CGPath`) rather than bundling Skia or
    `react-native-svg`. Both benchmarked custom variants beat both library approaches on morph
    smoothness at realistic shape counts, on both platforms.
-2. **Standardize on the `custom-v2` prop contract** (JS sends vertices + radii + a cache key; native
-   does rounding, resampling and interpolation), **conditional on one identified, fixable native
-   inefficiency being fixed first** — see §3.3. If that fix is declined, `custom` (v1) is the
-   fallback and the API in §4 is unchanged either way.
+2. **Ship the `custom` (v1) prop contract now**, and treat `custom-v2` as the preferred long-term
+   target only once its unexplained ~3× mount cost is profiled and resolved. v1 is faster to mount at
+   every realistic shape count on both platforms; v2's countervailing advantage turned out to be a
+   single 4 fps morph cell on Android at count 100 — see §3. **The API in §4 is identical over either
+   backend**, so this is a reversible implementation choice, not an API commitment.
 3. **Expose it as a single `<ShapeView>` component** (prototyped in
    `packages/react-native-paper-shape-view/src/ShapeView.tsx`), plus later a `shape` prop on
    components that want a shaped background (FAB first).
@@ -49,12 +50,12 @@ Full tables and caveats in `RESULTS.md`. The decision-relevant results, from the
 
 ### 3.1 The two `custom` variants are the only viable candidates
 
-| Approach | Mount @100 (Android / iOS) | Morph @100 (Android / iOS) |
-|---|---|---|
-| `custom` (v1) | **81.6 / 12.2 ms** | 55.9 / 60.0 fps |
-| `custom-v2` | 297.2 / 35.2 ms | **59.9 / 60.0 fps** |
-| `skia` | 140.6 / 196.0 ms | **4.4–14.9 / 24.9 fps** |
-| `svg` | 211.3 / 15.9 ms | 21.5–26.8 / 58.7 fps |
+| Approach | Mount @20 (Android / iOS) | Mount @100 (Android / iOS) | Morph @100 (Android / iOS) |
+|---|---|---|---|
+| `custom` (v1) | **36.7 / 4.5 ms** | **80.0 / 9.2 ms** | 56.0 / **60.0 fps** |
+| `custom-v2` | 75.7 / 10.7 ms | 273.3 / 31.4 ms | **60.0 / 60.0 fps** |
+| `skia` | 47.7 / 6.2 ms | 140.3 / 188.7 ms | **5.0–14.6 / 25.5 fps** |
+| `svg` | 55.6 / 5.6 ms | 216.3 / 16.2 ms | 21.4 / 58.8 fps |
 
 - **`skia` is disqualified as a per-instance design.** It shows an iOS mount cliff (~6 ms at count 20
   → 196–200 ms at count 100, ~32×) and an Android morph collapse (4.4–14.9 fps at count 100, already
@@ -65,43 +66,49 @@ Full tables and caveats in `RESULTS.md`. The decision-relevant results, from the
   JS heap growth of any approach (+64 MB Android / +92 MB iOS within its own session block).
 - Both `custom` variants avoid every cliff on both platforms.
 
-### 3.2 The two custom variants split mount vs. morph — asymmetrically
+### 3.2 The two custom variants split mount vs. morph — and the split favours v1
 
-`custom-v2` is the **only** approach holding a pinned 60 fps in every cell on both platforms,
-including 100 concurrently morphing shapes. `custom` (v1) is close but measurably not pinned on
-Android at count 100 (55.9–56.0 fps), consistent with writing a `progress` prop across 100 views
-every frame.
+`custom-v2` holds a pinned 60 fps in every cell on both platforms. `custom` (v1) matches it
+everywhere **except** Android at count 100, where it reads 56.0 fps — consistent with writing a
+`progress` prop across 100 views every frame. That is v2's entire measured advantage: **one cell,
+4 fps, at a shape count real UI is unlikely to reach.**
 
-Conversely `custom-v2` is the **slowest of all four** to mount at count 100 on both platforms
-(~3–3.6× v1). Reproduced across two independent Android runs, so not noise.
+Against that, `custom-v2` is the **slowest of all four** to mount from count 20 upward on both
+platforms — ~2× v1 at count 20 and ~2.7–3.8× at count 100. Reproduced across three Android runs and
+two iOS runs.
 
-The asymmetry that decides this RFC: **v2's weakness is a located implementation bug; v1's weakness
-is inherent to its prop contract.**
+### 3.3 `custom-v2`'s mount cost: one cause found and fixed, most of it still unexplained
 
-### 3.3 `custom-v2`'s mount cost is a fixable bug, not its architecture
+This section previously asserted the cost *was* a located, fixable bug. That was tested, and the
+assertion did not survive — recorded here rather than quietly amended, because it changes the
+recommendation.
 
-`custom-v2` exists so JS can mint a stable `shapeId` (e.g. `shape:0@144`) letting native skip
-rebuilding identical geometry for `count` identical shapes. Both platforms currently call the
-expensive C++ corner-rounding **unconditionally, per view, per commit**, and consult the cache only
-*afterwards*, with the already-computed result:
+**What was found and fixed.** v2 exists so JS can mint a stable `shapeId` (e.g. `shape:0@144`)
+letting native skip rebuilding identical geometry for `count` identical shapes. Both platforms called
+the expensive C++ corner-rounding unconditionally per view per commit and consulted the cache only
+*afterwards*, with the already-computed result — so the cache saved `Path`/`CGPath` construction (the
+cheap half) but never the geometry work it exists to amortize. The fix (now applied) looks the cache
+up by `shapeId` first and builds only on a miss, which is sound because `shapeId` already encodes
+shape identity *and* size, so equal ids imply equal geometry.
 
-```kotlin
-// RNPaperShapeView.kt (Android), static v2 path
-val cubics = NativeShapeGeometry.buildRoundedPolygon(...)  // ← always runs, once per view
-staticPath = getOrBuildPath(key, cubics)                   // ← cache consulted too late
-```
+**What it bought.** Eliminating 99 of 100 redundant geometry builds at count 100:
 
-```objc
-// RNPaperShapeView.mm (iOS), same shape of bug
-auto cubicsDouble = papershapeview::buildRoundedPolygon(points, radii, size);   // ← always runs
-_shapeLayer.path = [[RNPaperShapePathCache shared] pathForKey:key cubics:cubics];
-```
+| Cell | Before | After | Δ |
+|---|---|---|---|
+| Android simple/100 | 297.2 ms | 273.3 ms | −8.0% |
+| Android complex/100 | 301.9 ms | 287.7 ms | −4.7% |
+| iOS simple/100 | 35.2 ms | 31.4 ms | −10.8% |
+| iOS complex/100 | 34.7 ms | 31.9 ms | −8.2% |
 
-At count 100 that is 100 redundant JNI/C++ builds producing byte-identical output — matching the
-observed ~3× penalty at count 100 and its absence at count 1. The fix is to look up by `shapeId`
-first and build geometry only on a miss; **no change to the prop contract or the public API.**
+On Android that beats the ±2.4% run-to-run band seen in untouched approaches and is plausibly real.
+On iOS it sits inside a noise band where an *untouched* approach moved −24.7%, so there it is not
+distinguishable from variance at all. Either way **the gap did not close: 2.7–3.8× remains.**
 
-`RESULTS.md`'s numbers deliberately measure the code as it stands, unfixed.
+So the redundant build was a real bug but never the dominant term. Unmeasured suspects: v2's nine
+per-view props (each a separate Fabric setter, each array a `std::vector<Float>` copied per
+shadow-node clone) against v1's two or three; Android's per-view `post {}` deferred commit; and
+per-view `ReadableArray` → `FloatArray` conversion. All scale with `count` while vanishing at count 1,
+which matches the data's shape. This needs a profiler, not another hypothesis (§6.2).
 
 ### 3.4 Two measurement bugs were fixed, and one invalidated earlier data
 
@@ -125,31 +132,43 @@ a stable per-render `number` (§4.3.1), and any cache keyed by hash must verify 
 
 ### 3.5 Confidence limits
 
-One mount/memory sample per cell (two for frame timing), 60 Hz ceilings on both devices, one run per
-platform except Android (two). The conclusions above are the ones that are large (≥3×), reproduced
-across runs, and/or consistent across platforms. Specifically **not** trustworthy: the Android
-single-canvas mount numbers (wildly inconsistent between runs — flagged in `RESULTS.md`), and
-absolute cross-platform comparisons (iOS is a simulator on Mac silicon; Android is a 2018 mid-range
-phone). Absolute ms/MB/fps figures should not be quoted as guarantees.
+One mount/memory sample per cell (two for frame timing), 60 Hz ceilings on both devices, three Android
+runs and two iOS runs. The repeats revealed that **single iOS cells move 10–25% between runs of
+identical code**, which retires several distinctions this RFC previously drew from smaller gaps. Only
+much-larger differences are treated as signal here: the ~3× v1/v2 mount gap, `skia`'s ~30× iOS cliff,
+`skia`'s morph collapse.
+
+Specifically **not** trustworthy: Android `skia-single` mount numbers (swing 25→72→65 ms in the same
+cell across three runs) and absolute cross-platform comparisons (iOS is a simulator on Mac silicon;
+Android is a 2018 mid-range phone). Absolute ms/MB/fps figures are not guarantees.
 
 ### 3.6 Recommendation
 
-**Build the shape system on the `custom-v2` prop contract, with §3.3's geometry-cache fix as a
-prerequisite.** Rationale:
+**Ship `custom` (v1) now. Keep `custom-v2` as the preferred target, gated on profiling its mount
+cost.**
 
-- It is the only approach that never drops a frame while morphing at realistic counts, on either
-  platform — the metric that matters most for shapes used as animated component backgrounds.
-- Its per-frame cost is structurally zero for native-driven morphs (no prop write at all), versus
-  v1's per-view-per-frame `progress` write. That mechanism advantage does not depend on any
-  measurement.
-- Its only measured deficit has a known cause and a fix that touches neither the prop contract nor
-  the public API.
+Why v1 today:
 
-**Fallback if §3.3 is not fixed: ship `custom` (v1).** It is fastest to mount at count 100 on both
-platforms today, has no known outstanding bug, and costs only a small Android morph dip
-(≈56 fps at 100 shapes). §4's API is identical over either backend — the benchmark app demonstrates
-this by running all five example screens on both (`ShapeViewV1.tsx` mirrors `ShapeView`'s props
-exactly), so this choice is reversible later without touching call sites.
+- **Faster to mount at every count that matters**, on both platforms: ~2× at count 20 and ~3× at
+  count 100. Mounting is the common path — every screen with a FAB or loading indicator pays it.
+- **Its deficit is one cell.** v1 matches v2's pinned 60 fps everywhere except Android at count 100
+  (56.0 vs 60.0 fps). A 4 fps dip at 100 concurrently morphing shapes is not a realistic UI
+  condition, and it is understood rather than mysterious.
+- **v2's mount penalty is now unexplained** (§3.3), and shipping a ~3× regression on the common path
+  to buy 4 fps in an unrealistic cell is the wrong trade with the evidence available.
+
+Why v2 stays the long-term target:
+
+- Its architectural claim is unaffected by any of this: native-driven morphs write **no prop per
+  frame at all**, versus v1's per-view-per-frame `progress` write. That is a structural property, and
+  it is exactly what the Android count-100 morph cell shows.
+- The mount cost is very likely implementation, not architecture — nothing about sending vertices
+  instead of cubics *requires* being 3× slower to mount. It just needs profiling (§6.2) rather than
+  more guesses.
+
+**This is a reversible choice, not an API commitment.** §4's API is identical over either backend —
+the benchmark app proves it by running all five example screens on both, with `ShapeViewV1.tsx`
+mirroring `ShapeView`'s props exactly. Switching backends later touches no call site.
 
 `skia`/`svg` remain in the benchmark for comparison and are not proposed for shipping.
 
@@ -438,11 +457,10 @@ constant, exactly like a user's custom one.
 
 ## 5. Alternatives considered
 
-- **Ship `custom` (v1) instead of `custom-v2`.** A live fallback, not a rejection — see §3.6. v1 is
-  fastest to mount at count 100 on both platforms and has no outstanding bug. It loses on mechanism
-  (per-view-per-frame `progress` write vs. v2's zero-traffic native morph) and shows the
-  corresponding measured morph dip on Android (≈56 fps at count 100). Because §4's API is identical
-  over either backend, this stays reversible.
+- **Ship `custom-v2` instead of `custom` (v1).** This was the earlier recommendation and is now
+  deferred rather than rejected — see §3.6. v2 wins on mechanism (zero per-frame traffic) and on one
+  morph cell, but carries an unexplained ~2–3.8× mount penalty from count 20 up. Revisit once §6.2's
+  profiling lands; the API does not change either way.
 - **Ship Skia-based shapes.** Rejected as a per-instance design (§3.1): the iOS mount cliff and
   Android morph collapse are per-`<Canvas>` overhead, which `skia-single` removes (~13× faster mount,
   pinned 60 fps). Skia also costs ~3.7 KB more gzip on web than SVG (99,703 B vs. 95,885 B over a
@@ -462,8 +480,12 @@ constant, exactly like a user's custom one.
 
 1. **Licensing for the real MD3 catalog** (§4.6) — legal review, or an independently re-derived
    control-point set. Blocks the catalog, not the API.
-2. **`custom-v2`'s geometry-cache fix** (§3.3) — implement, then re-run the suite. This is the one
-   item gating this RFC's primary recommendation, and it is a contained native change.
+2. **Profile `custom-v2`'s remaining mount cost** (§3.3). The geometry-cache fix is done and measured
+   (5–8% on Android, noise-level on iOS) and the ~3× gap survived it, so the next step is a real
+   profiler on the mount path — Systrace/Perfetto on Android, Instruments on iOS — to attribute the
+   time among the listed suspects (per-view prop count and shadow-node prop copies, Android's
+   per-view `post {}`, `ReadableArray` conversion). This gates promoting v2 back to the primary
+   recommendation.
 3. **Web support for `custom-v2`.** It is Fabric-only today; `RESULTS.md`'s web `custom` rows are
    v1's Canvas2D fallback, and v2 ships only an inert `View` stub on web. The encouraging part: v1's
    Canvas2D path is fast and jank-free (single-digit-ms mounts, flat 60 fps at count 100), so porting

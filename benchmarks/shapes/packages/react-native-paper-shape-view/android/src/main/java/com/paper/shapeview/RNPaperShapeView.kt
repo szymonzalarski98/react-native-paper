@@ -222,9 +222,17 @@ class RNPaperShapeView(context: Context) : View(context) {
       animator = null
       v2FromCubics = null
       v2ToCubics = null
-      val key = shapeId ?: fallbackKey(verts, radii, size)
-      val cubics = NativeShapeGeometry.buildRoundedPolygon(evenVx(verts), evenVy(verts), radii, size)
-      staticPath = getOrBuildPath(key, cubics)
+      // `shapeId` already encodes everything the geometry depends on (shape identity + size), so a
+      // hit here means an identical path was built by an earlier instance and the corner-rounding
+      // can be skipped entirely. Building first and caching second — as this used to do — meant
+      // `count` identical shapes each ran the full C++ build and the cache only ever saved the
+      // `Path` construction, which is the cheap half. That was the single largest cost in
+      // `custom-v2`'s count-100 mount time (see results/RESULTS.md).
+      staticPath = pathForShapeId(shapeId) ?: run {
+        val key = shapeId ?: fallbackKey(verts, radii, size)
+        val cubics = NativeShapeGeometry.buildRoundedPolygon(evenVx(verts), evenVy(verts), radii, size)
+        getOrBuildPath(key, cubics)
+      }
       invalidate()
     }
   }
@@ -303,6 +311,21 @@ class RNPaperShapeView(context: Context) : View(context) {
       val entry = PathEntry(cubics, buildPath(cubics))
       pathCache.put(key, entry)
       return entry.path
+    }
+
+    /**
+     * Cache lookup for the v2 static path that does **not** need the built geometry in hand, so a
+     * hit can skip [NativeShapeGeometry.buildRoundedPolygon] altogether.
+     *
+     * Only safe for a caller-supplied [shapeId], never for [fallbackKey]: `shapeId` is minted by
+     * `ShapeView.tsx` as `` `${shape-identity}@${nativeSize}` `` and therefore already encodes
+     * every input the geometry depends on, so equal ids imply equal geometry by construction. A
+     * content-hash key carries no such guarantee — that's exactly the collision [getOrBuildPath]
+     * guards against above — so a null/absent id falls through to the build-then-verify path.
+     */
+    private fun pathForShapeId(shapeId: String?): Path? {
+      if (shapeId.isNullOrEmpty()) return null
+      return pathCache.get(shapeId)?.path
     }
 
     private fun getOrBuildResampled(

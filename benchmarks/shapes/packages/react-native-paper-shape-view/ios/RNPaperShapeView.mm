@@ -34,6 +34,7 @@ using namespace facebook::react;
 - (CGPathRef)pathForCubics:(std::vector<Float> const &)cubics;
 - (CGPathRef)pathForCacheKey:(id<NSCopying>)key cubics:(std::vector<Float> const &)cubics;
 - (CGPathRef)pathForKey:(NSString *)key cubics:(std::vector<Float> const &)cubics;
+- (nullable CGPathRef)cachedPathForShapeId:(NSString *)shapeId;
 - (NSData *)resampledCubicsForKey:(NSString *)key
                           vertices:(std::vector<papershapeview::Point> const &)vertices
                              radii:(std::vector<double> const &)radii
@@ -125,6 +126,21 @@ static NSData *CacheKeyForCubics(std::vector<Float> const &cubics) {
 
 - (CGPathRef)pathForCubics:(std::vector<Float> const &)cubics {
   return [self pathForCacheKey:CacheKeyForCubics(cubics) cubics:cubics];
+}
+
+/**
+ * Cache lookup for the v2 static path that does **not** need the built geometry in hand, so a hit
+ * can skip `buildRoundedPolygon` altogether.
+ *
+ * Only valid for a caller-supplied `shapeId`, never for a content-derived key: `shapeId` is minted
+ * by `ShapeView.tsx` as `` `${shape-identity}@${nativeSize}` `` and so already encodes every input
+ * the geometry depends on, meaning equal ids imply equal geometry by construction.
+ */
+- (nullable CGPathRef)cachedPathForShapeId:(NSString *)shapeId {
+  if (shapeId.length == 0) {
+    return NULL;
+  }
+  return (__bridge CGPathRef)[_cache objectForKey:shapeId];
 }
 
 - (NSData *)resampledCubicsForKey:(NSString *)key
@@ -355,13 +371,28 @@ NSString *KeyForShapeIdOrVertices(std::string const &shapeId, std::vector<Float>
       newViewProps.shapeId != oldViewProps.shapeId;
 
   if (!hasV2Morph && !newViewProps.vertices.empty() && staticChanged) {
-    NSString *key = KeyForShapeIdOrVertices(newViewProps.shapeId, newViewProps.vertices,
-                                             newViewProps.cornerRadii, size);
-    auto points = PointsFromFlat(newViewProps.vertices);
-    auto radii = DoublesFromFlat(newViewProps.cornerRadii);
-    auto cubicsDouble = papershapeview::buildRoundedPolygon(points, radii, size);
-    std::vector<Float> cubics(cubicsDouble.begin(), cubicsDouble.end());
-    _shapeLayer.path = [[RNPaperShapePathCache shared] pathForKey:key cubics:cubics];
+    // Try the `shapeId`-keyed cache before doing any geometry work: on a hit an earlier instance
+    // already built this exact path, so `buildRoundedPolygon` can be skipped entirely. Building
+    // first and caching second — as this used to do — meant `count` identical shapes each ran the
+    // full C++ build and the cache only saved `CGPath` construction, the cheap half. That was the
+    // single largest cost in `custom-v2`'s count-100 mount time (see results/RESULTS.md).
+    NSString *shapeId = newViewProps.shapeId.empty()
+        ? nil
+        : [NSString stringWithUTF8String:newViewProps.shapeId.c_str()];
+    CGPathRef cached = shapeId == nil
+        ? NULL
+        : [[RNPaperShapePathCache shared] cachedPathForShapeId:shapeId];
+    if (cached != NULL) {
+      _shapeLayer.path = cached;
+    } else {
+      NSString *key = KeyForShapeIdOrVertices(newViewProps.shapeId, newViewProps.vertices,
+                                               newViewProps.cornerRadii, size);
+      auto points = PointsFromFlat(newViewProps.vertices);
+      auto radii = DoublesFromFlat(newViewProps.cornerRadii);
+      auto cubicsDouble = papershapeview::buildRoundedPolygon(points, radii, size);
+      std::vector<Float> cubics(cubicsDouble.begin(), cubicsDouble.end());
+      _shapeLayer.path = [[RNPaperShapePathCache shared] pathForKey:key cubics:cubics];
+    }
   }
 }
 
