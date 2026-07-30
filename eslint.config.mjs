@@ -48,6 +48,11 @@ export default defineConfig(
       'example/.expo/',
       'example/android/',
       'example/ios/',
+
+      // Standalone benchmark app: deliberately outside the root Yarn workspace with its own
+      // package.json/tsconfig (see benchmarks/shapes/README.md), so it declares its own deps and
+      // isn't covered by `parserOptions.project` below. It lints/typechecks on its own.
+      'benchmarks/',
     ],
   },
   callstack,

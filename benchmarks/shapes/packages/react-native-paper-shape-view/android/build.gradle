@@ -1,0 +1,63 @@
+buildscript {
+    // Only needed when opening this folder standalone (e.g. Android Studio) — otherwise the host
+    // app's root build.gradle already provides these.
+    if (project == rootProject) {
+        repositories {
+            mavenCentral()
+            google()
+        }
+        dependencies {
+            classpath("com.android.tools.build:gradle:8.1.1")
+        }
+    }
+}
+
+// This prototype targets RN 0.85.3, which is Fabric-only (the old architecture was removed) — no
+// isNewArchitectureEnabled() branch is needed here, unlike react-native-svg's build.gradle, which
+// still supports older RN versions where Fabric was optional.
+apply plugin: "com.android.library"
+apply plugin: "com.facebook.react"
+// Required for RNPaperShapeView.kt/RNPaperShapeViewManager.kt/RNPaperShapeViewPackage.kt to be
+// compiled at all — without this, the Android library plugin only compiles Java sources (plus the
+// Codegen-generated ManagerInterface/ManagerDelegate .java files), and every hand-written Kotlin
+// source in this module is silently skipped. The `kotlin-gradle-plugin` classpath dependency
+// itself is already declared in the host app's root android/build.gradle (see
+// benchmarks/shapes/android/build.gradle) — RN 0.71+ ships it for autolinked modules to use, so no
+// version needs to be repeated here.
+apply plugin: "org.jetbrains.kotlin.android"
+
+def safeExtGet(prop, fallback) {
+    rootProject.ext.has(prop) ? rootProject.ext.get(prop) : fallback
+}
+
+android {
+    namespace "com.paper.shapeview"
+    compileSdkVersion safeExtGet('compileSdkVersion', 35)
+
+    defaultConfig {
+        minSdkVersion safeExtGet('minSdkVersion', 24)
+        targetSdkVersion safeExtGet('targetSdkVersion', 35)
+    }
+
+    buildFeatures {
+        buildConfig = true
+    }
+
+    // Builds libpapershapegeometry.so from the shared common/cpp/ShapeGeometry core (see
+    // CMakeLists.txt) — dependency-free math, so no prefab and no RN header search paths here,
+    // unlike a typical Fabric-component native module's CMake setup.
+    externalNativeBuild {
+        cmake {
+            path "CMakeLists.txt"
+        }
+    }
+}
+
+repositories {
+    mavenCentral()
+    google()
+}
+
+dependencies {
+    implementation 'com.facebook.react:react-android:+'
+}

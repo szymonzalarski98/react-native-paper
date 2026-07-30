@@ -1,0 +1,19 @@
+{
+  "expo": {
+    "name": "Shapes Benchmark",
+    "slug": "shapes-benchmark",
+    "version": "0.0.1",
+    "orientation": "default",
+    "userInterfaceStyle": "automatic",
+    "platforms": ["android", "ios", "web"],
+    "ios": {
+      "bundleIdentifier": "com.callstack.shapesbenchmark"
+    },
+    "android": {
+      "package": "com.callstack.shapesbenchmark"
+    },
+    "web": {
+      "bundler": "metro"
+    }
+  }
+}

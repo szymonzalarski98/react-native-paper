@@ -1,0 +1,47 @@
+{
+  "name": "shapes-benchmark",
+  "version": "0.0.1",
+  "description": "Standalone benchmark comparing react-native-skia vs react-native-svg for MD3 Expressive shapes (see #4984)",
+  "private": true,
+  "scripts": {
+    "start": "expo start --dev-client",
+    "android": "expo run:android",
+    "android:release": "expo run:android --variant release",
+    "ios": "expo run:ios",
+    "ios:release": "expo run:ios --configuration Release",
+    "web:build": "expo export --platform web",
+    "web:serve": "npx serve dist",
+    "bundles:build": "node bundles/esbuild.config.mjs",
+    "bundles:measure": "node bundles/measure-gzip.mjs",
+    "bundles": "yarn bundles:build && yarn bundles:measure"
+  },
+  "dependencies": {
+    "@shopify/react-native-skia": "~2.10.0",
+    "expo": "~56.0.0",
+    "expo-clipboard": "~56.0.4",
+    "expo-dev-client": "~56.0.13",
+    "expo-status-bar": "~56.0.4",
+    "react": "19.2.3",
+    "react-dom": "19.2.3",
+    "react-native": "0.85.3",
+    "react-native-paper-shape-view": "portal:packages/react-native-paper-shape-view",
+    "react-native-reanimated": "4.3.1",
+    "react-native-svg": "^15.11.2",
+    "react-native-web": "^0.21.0",
+    "react-native-worklets": "0.8.3"
+  },
+  "devDependencies": {
+    "@babel/core": "^7.29.0",
+    "@react-native/metro-config": "0.85.3",
+    "@types/react": "~19.2.0",
+    "@types/react-dom": "~19.2.0",
+    "babel-preset-expo": "~56.0.0",
+    "esbuild": "^0.24.0",
+    "react-refresh": "^0.14.0",
+    "serve": "^14.2.0",
+    "typescript": "^5.9.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

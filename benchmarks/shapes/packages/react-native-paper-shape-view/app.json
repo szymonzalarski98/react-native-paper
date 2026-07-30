@@ -1,0 +1,8 @@
+{
+  "android": {
+    "package": "com.marcin.omelan.az.reactnativepapershapeview"
+  },
+  "ios": {
+    "bundleIdentifier": "com.marcin.omelan.az.reactnativepapershapeview"
+  }
+}

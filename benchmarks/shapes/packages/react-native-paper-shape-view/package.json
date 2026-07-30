@@ -1,0 +1,39 @@
+{
+  "name": "react-native-paper-shape-view",
+  "version": "0.0.1",
+  "description": "Prototype native Fabric component rendering cubic-Bezier shapes via the platform's own 2D vector graphics stack (android.graphics.Path/Canvas on Android, CAShapeLayer/CGPath on iOS) instead of bundling Skia or react-native-svg. Built to fill the 'custom' column in benchmarks/shapes' results (see #4984).",
+  "private": true,
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "source": "src/index.ts",
+  "files": [
+    "src",
+    "android",
+    "ios",
+    "*.podspec"
+  ],
+  "codegenConfig": {
+    "name": "RNPaperShapeViewSpec",
+    "type": "components",
+    "jsSrcsDir": "src",
+    "android": {
+      "javaPackageName": "com.paper.shapeview"
+    },
+    "ios": {
+      "componentProvider": {
+        "RNPaperShapeView": "RNPaperShapeView"
+      }
+    }
+  },
+  "peerDependencies": {
+    "react": "*",
+    "react-native": "*",
+    "react-native-reanimated": ">=3",
+    "react-native-svg": ">=13"
+  },
+  "peerDependenciesMeta": {
+    "react-native-svg": {
+      "optional": true
+    }
+  }
+}

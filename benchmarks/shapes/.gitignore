@@ -1,0 +1,18 @@
+node_modules/
+.yarn/install-state.gz
+.expo/
+.expo-shared/
+dist/
+bundles/dist/
+web-build/
+*.log
+
+# Native build output (Gradle / CMake+NDK / CocoaPods / Xcode)
+.cxx/
+.gradle/
+build/
+ios/Pods/
+ios/build/
+
+# Scratch dir used by tooling that drives the app over adb/idb
+.agent-device/
