@@ -173,4 +173,62 @@ void lerpInto(std::vector<float>& dst, const std::vector<float>& from,
   }
 }
 
+std::vector<float> alignForMorph(const std::vector<float>& from, const std::vector<float>& to) {
+  if (to.size() != from.size() || from.size() < 8) return to;
+  std::size_t n = from.size() / 8;
+
+  std::vector<Point> fromPts(n), toPts(n);
+  for (std::size_t i = 0; i < n; i++) {
+    fromPts[i] = {from[i * 8], from[i * 8 + 1]};
+    toPts[i] = {to[i * 8], to[i * 8 + 1]};
+  }
+
+  auto costFor = [&](std::size_t shift, bool reversed) -> double {
+    double total = 0.0;
+    for (std::size_t i = 0; i < n; i++) {
+      std::size_t j = reversed ? (shift + n - i) % n : (shift + i) % n;
+      double dx = fromPts[i].x - toPts[j].x;
+      double dy = fromPts[i].y - toPts[j].y;
+      total += dx * dx + dy * dy;
+    }
+    return total;
+  };
+
+  std::size_t bestShift = 0;
+  bool bestReversed = false;
+  double bestCost = costFor(0, false);
+  for (bool reversed : {false, true}) {
+    for (std::size_t shift = 0; shift < n; shift++) {
+      if (shift == 0 && !reversed) continue;  // already have the baseline above
+      double cost = costFor(shift, reversed);
+      if (cost < bestCost) {
+        bestCost = cost;
+        bestShift = shift;
+        bestReversed = reversed;
+      }
+    }
+  }
+
+  if (bestShift == 0 && !bestReversed) return to;
+
+  std::vector<double> result;
+  result.reserve(n * 8);
+  for (std::size_t i = 0; i < n; i++) {
+    std::size_t j0 = bestReversed ? (bestShift + n - i) % n : (bestShift + i) % n;
+    std::size_t j1 = bestReversed ? (bestShift + n - i - 1 + n) % n : (bestShift + i + 1) % n;
+    pushLineAsCubic(result, toPts[j0], toPts[j1]);
+  }
+  return toFloat(result);
+}
+
+std::vector<float> equalizeCubicsDeCasteljau(const std::vector<float>& cubics, int targetCubicCount) {
+  if (cubics.size() < 8 || targetCubicCount <= 0) return {};
+  Shape shape = Shape::fromFlatArray(cubics);
+  Shape dummy;
+  dummy.cubics.resize(static_cast<size_t>(targetCubicCount));
+  Shape::equalize_cubics(shape, dummy);
+  return shape.toFlatArray();
+}
+
 }  // namespace papershapeview
+

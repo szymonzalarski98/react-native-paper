@@ -197,7 +197,15 @@ class RNPaperShapeView(context: Context) : View(context) {
       val toKey = "${morphToShapeId ?: fallbackKey(toVerts, toRadii, size)}@resampled:$morphPointCount"
 
       v2FromCubics = getOrBuildResampled(fromKey, verts, radii, size, morphPointCount)
-      v2ToCubics = getOrBuildResampled(toKey, toVerts, toRadii, size, morphPointCount)
+      // Each endpoint is resampled starting from its own vertex 0/winding, which is arbitrary and
+      // independent of the other endpoint's — realign `to`'s point correspondence to `from` here
+      // (not cached: it's O(pointCount^2) but only runs once per props commit, not per frame) or
+      // the lerp below pairs up points across the shape and the whole outline visibly flips
+      // through itself instead of morphing flat. See `ShapeGeometry.cpp`'s `alignForMorph`.
+      v2ToCubics = NativeShapeGeometry.alignForMorph(
+        v2FromCubics!!,
+        getOrBuildResampled(toKey, toVerts, toRadii, size, morphPointCount)
+      )
 
       animator?.cancel()
       if (morphDurationMs > 0) {

@@ -10,18 +10,19 @@ import {
   withTiming,
 } from 'react-native-reanimated';
 
-import { REAL_SHAPES } from '../../shared/realShapes';
+import { REAL_SHAPES, REAL_SHAPES_ORDER } from '../../shared/realShapes';
 
 const SHAPE_SIZE = 40;
 const LEG_DURATION_MS = 700;
 
 // The loop order — any 2+ real shapes work here; it cycles back to index 0 after the last one.
-const LOOP_SHAPES = [REAL_SHAPES.circle, REAL_SHAPES.flower, REAL_SHAPES.sunny];
+// All 34 catalog shapes, not just a hand-picked few.
+const LOOP_SHAPES = REAL_SHAPES_ORDER.map((name) => REAL_SHAPES[name]);
 
 /**
- * Loading indicator that morphs continuously through a list of real MD3 shapes
- * (Circle → Flower → Sunny → Circle → …) for as long as it's mounted, on the `custom-v2` native
- * renderer.
+ * Loading indicator that morphs continuously through the full `REAL_SHAPES` catalog (in
+ * `REAL_SHAPES_ORDER`, looping back to the start) for as long as it's mounted, on the
+ * `custom-v2` native renderer.
  *
  * Unlike `FabFlowerDemo`/`FabRotatingShapeDemo`'s two-endpoint morphs, this needs to advance
  * through more than two shapes, so it can't use a single native-driven `morphDuration` autoreverse
@@ -59,8 +60,8 @@ export function LoadingIndicatorDemo() {
         color="#6750A4"
       />
       <Text style={styles.caption}>
-        Loading indicator morphing through MD3&apos;s real Circle → Flower →
-        Sunny shapes in a loop, for as long as this screen stays mounted.
+        Loading indicator morphing through all {LOOP_SHAPES.length} of MD3&apos;s
+        real shapes in a loop, for as long as this screen stays mounted.
       </Text>
     </View>
   );

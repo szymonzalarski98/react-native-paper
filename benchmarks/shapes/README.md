@@ -34,6 +34,21 @@ Two synthetic scenarios (not the real MD3 catalog — see the comment at the top
 
 Each scenario runs at **1, 20, 100** concurrent shapes on screen.
 
+A third scenario, `catalog`, cycles through all 34 shapes in `src/shared/realShapes.ts`'s
+`REAL_SHAPES` — one different shape per grid cell (`REAL_SHAPES_ORDER[i % 34]`) instead of
+repeating `simple`/`complex` `count` times. Purpose: `simple`/`complex` alone can never exercise
+cache eviction in the native `custom`/`custom-v2` path cache (`LruCache`/`NSCache`, capacity 32 —
+see `RNPaperShapeView.kt`/`.mm`), because only 2 distinct shapes are ever mounted across an entire
+run. 34 unique shapes exceeds that capacity, so `catalog` at `count ≥ 33` guarantees real
+cache-miss/rebuild churn. Most of these 34 shapes are sampled from Figma SVG exports via
+`svgToShape/svg-to-shape.js` (approximate: 60 evenly-spaced points, uniform guessed corner
+rounding), not exact MD3 control-point data like `circle`/`flower`/`sunny`'s AndroidX-derived
+entries in the same file — their license/provenance hasn't been verified, so confirm that before
+citing `catalog`-based numbers in #4984 itself. **`catalog` is mount-only** — every variant
+screen's morph logic is untouched and still always morphs `simple` ↔ `complex` regardless of this
+selection, so the "Mode" picker and "Record frames" are disabled when `catalog` is selected, and
+`runFullSuite` skips the frame-recording step for it.
+
 ## Running the in-app metrics (mount latency, frame timing, memory)
 
 **Every number that goes into `results/results.json` must come from a Release/production build.**

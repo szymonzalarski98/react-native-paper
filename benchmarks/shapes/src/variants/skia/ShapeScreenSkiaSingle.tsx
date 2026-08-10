@@ -17,6 +17,7 @@ import {
 
 import {
   SHAPE_SCENARIOS,
+  alignCubicsForMorph,
   resampleCubicsForMorph,
   roundedPolygonCubics,
   type ShapeCount,
@@ -24,6 +25,7 @@ import {
 } from '../../shared/geometry';
 import { useNativeFrameRecorder } from '../../shared/metrics/frame';
 import { MountTimer, type MountResult } from '../../shared/metrics/mount';
+import { REAL_SHAPES, REAL_SHAPES_ORDER } from '../../shared/realShapes';
 
 const SHAPE_SIZE = 48;
 const MORPH_POINT_COUNT = 32;
@@ -107,7 +109,21 @@ export function ShapeScreenSkiaSingle({
     []
   );
 
+  // `'catalog'` cycles a different real shape per grid cell instead of repeating one scenario
+  // shape `count` times — see `realShapes.ts`'s `REAL_SHAPES_ORDER` doc comment. Mount-only: the
+  // morph branch below is untouched and still always morphs `simple` ↔ `complex`.
+  const catalogPaths = useMemo(() => {
+    if (scenario !== 'catalog') return null;
+    return Array.from({ length: count }, (_, i) => {
+      const shape = REAL_SHAPES[REAL_SHAPES_ORDER[i % REAL_SHAPES_ORDER.length]];
+      return buildPath(
+        roundedPolygonCubics(shape.vertices, shape.cornerRadii, SHAPE_SIZE)
+      );
+    });
+  }, [scenario, count]);
+
   const staticPath = useMemo(() => {
+    if (scenario === 'catalog') return null;
     const scenarioDef = SHAPE_SCENARIOS[scenario];
     return buildPath(
       roundedPolygonCubics(
@@ -118,14 +134,25 @@ export function ShapeScreenSkiaSingle({
     );
   }, [scenario]);
 
-  const matchedStart = useMemo(
-    () => buildPath(resampleCubicsForMorph(startCubics, MORPH_POINT_COUNT)),
+  const startResampled = useMemo(
+    () => resampleCubicsForMorph(startCubics, MORPH_POINT_COUNT),
     [startCubics]
   );
-  const matchedEnd = useMemo(
-    () => buildPath(resampleCubicsForMorph(endCubics, MORPH_POINT_COUNT)),
-    [endCubics]
+  // See `ShapeScreenSkia.tsx`'s identical comment: realign `end` to `start`'s point
+  // correspondence or the morph visibly flips through itself instead of staying flat 2D.
+  const endResampled = useMemo(
+    () =>
+      alignCubicsForMorph(
+        startResampled,
+        resampleCubicsForMorph(endCubics, MORPH_POINT_COUNT)
+      ),
+    [startResampled, endCubics]
   );
+  const matchedStart = useMemo(
+    () => buildPath(startResampled),
+    [startResampled]
+  );
+  const matchedEnd = useMemo(() => buildPath(endResampled), [endResampled]);
 
   const progress = useSharedValue(0);
   useEffect(() => {
@@ -170,7 +197,12 @@ export function ShapeScreenSkiaSingle({
                 },
               ]}
             >
-              <Path path={path} color="#6750A4" />
+              <Path
+                path={
+                  mode === 'static' && catalogPaths ? catalogPaths[i] : path!
+                }
+                color="#6750A4"
+              />
             </Group>
           );
         })}

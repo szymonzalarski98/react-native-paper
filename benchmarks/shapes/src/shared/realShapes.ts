@@ -19,6 +19,38 @@
  * cubic-per-corner rounding (see the curvature-fidelity caveat in `FabFlowerDemo.tsx`).
  */
 
+import arrowData from '../../svgToShape/figmaShapes/arrow.shape.json';
+import boomData from '../../svgToShape/figmaShapes/boom.shape.json';
+import bunData from '../../svgToShape/figmaShapes/bun.shape.json';
+import burstData from '../../svgToShape/figmaShapes/burst.shape.json';
+import diamondData from '../../svgToShape/figmaShapes/diamond.shape.json';
+import eightLeafCloverData from '../../svgToShape/figmaShapes/eightLeafClover.shape.json';
+import fanData from '../../svgToShape/figmaShapes/fan.shape.json';
+import fourLeafCloverData from '../../svgToShape/figmaShapes/fourLeafClover.shape.json';
+import fourSidedCookieData from '../../svgToShape/figmaShapes/fourSidedCookie.shape.json';
+import gemData from '../../svgToShape/figmaShapes/gem.shape.json';
+import ghostishData from '../../svgToShape/figmaShapes/ghostish.shape.json';
+import heartData from '../../svgToShape/figmaShapes/heart.shape.json';
+import hexagonData from '../../svgToShape/figmaShapes/hexagon.shape.json';
+import nineSidedCookieData from '../../svgToShape/figmaShapes/nineSidedCookie.shape.json';
+import ovalData from '../../svgToShape/figmaShapes/oval.shape.json';
+import pentagonData from '../../svgToShape/figmaShapes/pentagon.shape.json';
+import pillData from '../../svgToShape/figmaShapes/pill.shape.json';
+import pixelCircleData from '../../svgToShape/figmaShapes/pixelCircle.shape.json';
+import pixelTriangleData from '../../svgToShape/figmaShapes/pixelTriangle.shape.json';
+import puffyData from '../../svgToShape/figmaShapes/puffy.shape.json';
+import puffyDiamondData from '../../svgToShape/figmaShapes/puffyDiamond.shape.json';
+import semicircleData from '../../svgToShape/figmaShapes/semicircle.shape.json';
+import sevenSidedCookieData from '../../svgToShape/figmaShapes/sevenSidedCookie.shape.json';
+import sixSidedCookieData from '../../svgToShape/figmaShapes/sixSidedCookie.shape.json';
+import slantedData from '../../svgToShape/figmaShapes/slanted.shape.json';
+import softBoomData from '../../svgToShape/figmaShapes/softBoom.shape.json';
+import softBurstData from '../../svgToShape/figmaShapes/softBurst.shape.json';
+import squareData from '../../svgToShape/figmaShapes/square.shape.json';
+import triangleData from '../../svgToShape/figmaShapes/triangle.shape.json';
+import twelveSidedCookieData from '../../svgToShape/figmaShapes/twelveSidedCookie.shape.json';
+import verySunnyData from '../../svgToShape/figmaShapes/verySunny.shape.json';
+
 import type { Point } from './geometry';
 
 type ControlPoint = {
@@ -214,6 +246,24 @@ function clampCornerRadii(shape: RealShape, margin = 0.98): RealShape {
   return { vertices: shape.vertices, cornerRadii };
 }
 
+type FlatShape = { vertices: readonly number[]; cornerRadii: readonly number[] };
+
+/**
+ * Adapter for `svgToShape/svg-to-shape.js`'s JSON output (`figmaShapes/*.shape.json`): its
+ * `vertices` is a flat `[x0,y0,x1,y1,...]` array (the same encoding native props take), not
+ * `Point[]` — pair them up here so these shapes fit the same `RealShape` authoring format as the
+ * hand-ported AndroidX ones above. `cornerRadii` is already one-entry-per-vertex, no conversion
+ * needed (currently a flat guessed `0.08` for every vertex — the script's default, not a real
+ * per-vertex MD3 rounding value).
+ */
+function fromFlatShape(flat: FlatShape): RealShape {
+  const vertices: Point[] = [];
+  for (let i = 0; i < flat.vertices.length; i += 2) {
+    vertices.push({ x: flat.vertices[i], y: flat.vertices[i + 1] });
+  }
+  return { vertices, cornerRadii: flat.cornerRadii };
+}
+
 export const REAL_SHAPES = {
   // Deliberately NOT `Shapes.kt:39-59`'s literal `numVertices = 10` — AndroidX's `circle()` only
   // reads as a perfect circle at 10 vertices because AndroidX's own corner algorithm draws true
@@ -232,4 +282,55 @@ export const REAL_SHAPES = {
   // MaterialShapes.kt:459-465 — `star(numVerticesPerRadius=8, innerRadius=.8f, rounding=.15f)`,
   // scaled per the derivation in starShape()'s doc comment.
   sunny: clampCornerRadii(starShape(8, 0.5, 0.4, 0.075)),
+
+  // Everything below is sampled from Figma SVG exports via `svgToShape/svg-to-shape.js`, not
+  // hand-ported from AndroidX like the three above — approximate silhouettes (60 evenly-sampled
+  // points, uniform 0.08 corner rounding guessed by the script), not exact MD3 control-point data.
+  // Provenance/license of the source Figma files hasn't been verified — confirm with whoever
+  // supplied them before citing benchmark numbers built on these shapes in #4984 itself (see
+  // `geometry.ts`'s header for why the synthetic scenarios exist in the first place: the same
+  // open licensing question).
+  arrow: clampCornerRadii(fromFlatShape(arrowData)),
+  boom: clampCornerRadii(fromFlatShape(boomData)),
+  bun: clampCornerRadii(fromFlatShape(bunData)),
+  burst: clampCornerRadii(fromFlatShape(burstData)),
+  diamond: clampCornerRadii(fromFlatShape(diamondData)),
+  eightLeafClover: clampCornerRadii(fromFlatShape(eightLeafCloverData)),
+  fan: clampCornerRadii(fromFlatShape(fanData)),
+  fourLeafClover: clampCornerRadii(fromFlatShape(fourLeafCloverData)),
+  fourSidedCookie: clampCornerRadii(fromFlatShape(fourSidedCookieData)),
+  gem: clampCornerRadii(fromFlatShape(gemData)),
+  ghostish: clampCornerRadii(fromFlatShape(ghostishData)),
+  heart: clampCornerRadii(fromFlatShape(heartData)),
+  hexagon: clampCornerRadii(fromFlatShape(hexagonData)),
+  nineSidedCookie: clampCornerRadii(fromFlatShape(nineSidedCookieData)),
+  oval: clampCornerRadii(fromFlatShape(ovalData)),
+  pentagon: clampCornerRadii(fromFlatShape(pentagonData)),
+  pill: clampCornerRadii(fromFlatShape(pillData)),
+  pixelCircle: clampCornerRadii(fromFlatShape(pixelCircleData)),
+  pixelTriangle: clampCornerRadii(fromFlatShape(pixelTriangleData)),
+  puffy: clampCornerRadii(fromFlatShape(puffyData)),
+  puffyDiamond: clampCornerRadii(fromFlatShape(puffyDiamondData)),
+  semicircle: clampCornerRadii(fromFlatShape(semicircleData)),
+  sevenSidedCookie: clampCornerRadii(fromFlatShape(sevenSidedCookieData)),
+  sixSidedCookie: clampCornerRadii(fromFlatShape(sixSidedCookieData)),
+  slanted: clampCornerRadii(fromFlatShape(slantedData)),
+  softBoom: clampCornerRadii(fromFlatShape(softBoomData)),
+  softBurst: clampCornerRadii(fromFlatShape(softBurstData)),
+  square: clampCornerRadii(fromFlatShape(squareData)),
+  triangle: clampCornerRadii(fromFlatShape(triangleData)),
+  twelveSidedCookie: clampCornerRadii(fromFlatShape(twelveSidedCookieData)),
+  verySunny: clampCornerRadii(fromFlatShape(verySunnyData)),
 } satisfies Record<string, RealShape>;
+
+/**
+ * Stable cycling order for the `'catalog'` benchmark scenario (see `geometry.ts`) — one shape
+ * per grid cell, `REAL_SHAPES_ORDER[i % REAL_SHAPES_ORDER.length]`, instead of the same 1-2
+ * shapes repeated `count` times. Deliberately >32 entries: `RNPaperShapeView.kt`/`.mm`'s native
+ * path cache (`LruCache`/`NSCache`) is capacity 32, so cycling through all of `REAL_SHAPES`
+ * guarantees real cache-eviction churn at scale, which `simple`/`complex` alone can never
+ * trigger.
+ */
+export const REAL_SHAPES_ORDER = Object.keys(
+  REAL_SHAPES
+) as (keyof typeof REAL_SHAPES)[];

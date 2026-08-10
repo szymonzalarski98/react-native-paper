@@ -24,6 +24,7 @@ import Animated, {
 import {
   roundedPolygonCubics,
   resampleCubicsForMorph,
+  alignCubicsForMorph,
 } from '../../shared/geometry';
 
 /**
@@ -128,15 +129,21 @@ function buildMorphProps(args: MorphPropsArgs) {
   const pointCount =
     morphPointCount ??
     Math.max(32, shape.vertices.length, morphTo.vertices.length);
+  const fromPathData = resampleCubicsForMorph(
+    cubicsFor(shape, nativeSize),
+    pointCount
+  );
+  // `shape` and `morphTo` each resample starting from their own vertex 0/winding, which is
+  // arbitrary and independent of the other — realign `to`'s point correspondence to `from` here,
+  // or the per-frame lerp pairs up points across the shape and it visibly flips through itself
+  // instead of morphing flat in 2D. See `alignCubicsForMorph`'s doc comment.
+  const toPathData = alignCubicsForMorph(
+    fromPathData,
+    resampleCubicsForMorph(cubicsFor(morphTo, nativeSize), pointCount)
+  );
   return {
-    fromPathData: resampleCubicsForMorph(
-      cubicsFor(shape, nativeSize),
-      pointCount
-    ),
-    toPathData: resampleCubicsForMorph(
-      cubicsFor(morphTo, nativeSize),
-      pointCount
-    ),
+    fromPathData,
+    toPathData,
     color,
     animatedProps,
   };

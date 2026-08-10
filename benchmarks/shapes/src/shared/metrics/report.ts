@@ -14,7 +14,7 @@ export type BuildMode = 'release' | 'dev';
 
 export type ResultRecord = {
   approach: Approach;
-  scenario: 'simple' | 'complex' | 'simple-to-complex-morph' | 'n/a';
+  scenario: 'simple' | 'complex' | 'simple-to-complex-morph' | 'catalog' | 'n/a';
   count: ShapeCount | null;
   metric: MetricName;
   value: number | null;

@@ -11,12 +11,14 @@ import {
 
 import {
   SHAPE_SCENARIOS,
+  alignCubicsForMorph,
   resampleCubicsForMorph,
   roundedPolygonCubics,
   type ShapeCount,
   type ShapeScenarioName,
 } from '../../shared/geometry';
 import { useNativeFrameRecorder } from '../../shared/metrics/frame';
+import { REAL_SHAPES, REAL_SHAPES_ORDER } from '../../shared/realShapes';
 import { MountTimer, type MountResult } from '../../shared/metrics/mount';
 
 const SHAPE_SIZE = 48;
@@ -88,7 +90,21 @@ export function ShapeScreenSkia({
     []
   );
 
+  // `'catalog'` cycles a different real shape per grid cell instead of repeating one scenario
+  // shape `count` times — see `realShapes.ts`'s `REAL_SHAPES_ORDER` doc comment. Mount-only: this
+  // screen's morph branch below is untouched and still always morphs `simple` ↔ `complex`.
+  const catalogPaths = useMemo(() => {
+    if (scenario !== 'catalog') return null;
+    return Array.from({ length: count }, (_, i) => {
+      const shape = REAL_SHAPES[REAL_SHAPES_ORDER[i % REAL_SHAPES_ORDER.length]];
+      return buildPath(
+        roundedPolygonCubics(shape.vertices, shape.cornerRadii, SHAPE_SIZE)
+      );
+    });
+  }, [scenario, count]);
+
   const staticPath = useMemo(() => {
+    if (scenario === 'catalog') return null;
     const scenarioDef = SHAPE_SCENARIOS[scenario];
     return buildPath(
       roundedPolygonCubics(
@@ -99,14 +115,27 @@ export function ShapeScreenSkia({
     );
   }, [scenario]);
 
-  const matchedStart = useMemo(
-    () => buildPath(resampleCubicsForMorph(startCubics, MORPH_POINT_COUNT)),
+  const startResampled = useMemo(
+    () => resampleCubicsForMorph(startCubics, MORPH_POINT_COUNT),
     [startCubics]
   );
-  const matchedEnd = useMemo(
-    () => buildPath(resampleCubicsForMorph(endCubics, MORPH_POINT_COUNT)),
-    [endCubics]
+  // `startCubics`/`endCubics` each resample starting from their own shape's vertex 0/winding,
+  // which is arbitrary and independent of the other — realign `end` to `start` here or the
+  // per-frame interpolation below pairs up points across the shape and it visibly flips through
+  // itself instead of morphing flat in 2D. See `alignCubicsForMorph`'s doc comment.
+  const endResampled = useMemo(
+    () =>
+      alignCubicsForMorph(
+        startResampled,
+        resampleCubicsForMorph(endCubics, MORPH_POINT_COUNT)
+      ),
+    [startResampled, endCubics]
   );
+  const matchedStart = useMemo(
+    () => buildPath(startResampled),
+    [startResampled]
+  );
+  const matchedEnd = useMemo(() => buildPath(endResampled), [endResampled]);
 
   const progress = useSharedValue(0);
   useEffect(() => {
@@ -134,7 +163,10 @@ export function ShapeScreenSkia({
         >
           <Canvas style={styles.canvas}>
             {mode === 'static' ? (
-              <Path path={staticPath} color="#6750A4" />
+              <Path
+                path={catalogPaths ? catalogPaths[i] : staticPath!}
+                color="#6750A4"
+              />
             ) : (
               <Path path={morphedPath} color="#6750A4" />
             )}

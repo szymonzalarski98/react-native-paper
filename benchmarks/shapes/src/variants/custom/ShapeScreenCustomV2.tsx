@@ -10,14 +10,17 @@ import {
 } from '../../shared/geometry';
 import { useNativeFrameRecorder } from '../../shared/metrics/frame';
 import { MountTimer, type MountResult } from '../../shared/metrics/mount';
+import { REAL_SHAPES, REAL_SHAPES_ORDER } from '../../shared/realShapes';
 
 const SHAPE_SIZE = 48;
 const MORPH_DURATION_MS = 900;
 
 // Module scope, not `useMemo`: `ShapeView` keys native's path cache by shape object identity, so
 // these have to stay the same objects across benchmark runs for mount timings to reflect a warm
-// cache rather than a rebuild per remount.
-const SHAPES: Record<ShapeScenarioName, Shape> = {
+// cache rather than a rebuild per remount. Only 'simple'/'complex' — 'catalog' is served straight
+// from `REAL_SHAPES` below (also module-scope stable exported consts, so the same identity
+// requirement holds without needing a third entry here).
+const SHAPES: Record<'simple' | 'complex', Shape> = {
   simple: {
     vertices: SHAPE_SCENARIOS.simple.vertices,
     cornerRadii: SHAPE_SCENARIOS.simple.cornerRadius,
@@ -81,7 +84,14 @@ export function ShapeScreenCustomV2({
           {mode === 'static' ? (
             <ShapeView
               size={SHAPE_SIZE}
-              shape={SHAPES[scenario]}
+              // 'catalog' cycles a different real shape per cell instead of repeating one
+              // scenario shape `count` times — see `realShapes.ts`'s `REAL_SHAPES_ORDER` doc
+              // comment. Morph mode below is untouched and still always morphs simple ↔ complex.
+              shape={
+                scenario === 'catalog'
+                  ? REAL_SHAPES[REAL_SHAPES_ORDER[i % REAL_SHAPES_ORDER.length]]
+                  : SHAPES[scenario]
+              }
               color="#6750A4"
             />
           ) : (

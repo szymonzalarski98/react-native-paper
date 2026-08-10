@@ -33,6 +33,7 @@ import { FabRotatingShapeDemoV1 } from './variants/custom/FabRotatingShapeDemoV1
 import { FlexShapeDemo } from './variants/custom/FlexShapeDemo';
 import { LoadingIndicatorDemo } from './variants/custom/LoadingIndicatorDemo';
 import { ResponsiveShapeDemo } from './variants/custom/ResponsiveShapeDemo';
+import { ShapePickerDemo } from './variants/custom/ShapePickerDemo';
 import { LoadingIndicatorDemoV1 } from './variants/custom/LoadingIndicatorDemoV1';
 import { ResponsiveShapeDemoV1 } from './variants/custom/ResponsiveShapeDemoV1';
 import { FlexShapeDemoV1 } from './variants/custom/FlexShapeDemoV1';
@@ -54,7 +55,10 @@ const APPROACHES: Approach[] =
     ? ['svg', 'custom', 'svg-single']
     : ['skia', 'svg', 'custom', 'custom-v2', 'skia-single', 'svg-single'];
 const MEASURABLE_APPROACHES = APPROACHES;
-const SCENARIOS: ShapeScenarioName[] = ['simple', 'complex'];
+// 'catalog' cycles all 34 real shapes from `shared/realShapes.ts` one-per-cell — mount-only (its
+// morph branch in every variant screen is untouched and always morphs `simple` ↔ `complex`
+// regardless of this selection), so its frame-recording step is skipped in `runFullSuite` below.
+const SCENARIOS: ShapeScenarioName[] = ['simple', 'complex', 'catalog'];
 const MODES: Array<'static' | 'morph'> = ['static', 'morph'];
 const MOUNT_SAMPLE_TARGET = 20;
 
@@ -69,6 +73,7 @@ export default function App() {
     | 'fab-rotate-demo'
     | 'responsive-demo'
     | 'flex-demo'
+    | 'shape-picker-demo'
     | 'fab-demo-v1'
     | 'loading-demo-v1'
     | 'fab-rotate-demo-v1'
@@ -111,6 +116,13 @@ export default function App() {
   // `approach`/`scenario`/`count`/`mode` state directly (which would go stale across remounts).
   const runParamsRef = useRef({ approach, scenario, count, mode });
   runParamsRef.current = { approach, scenario, count, mode };
+
+  // 'catalog' has no morph implementation (see SCENARIOS' comment above) — force back to
+  // 'static' when it's selected so a stale 'morph' mode from a previous scenario can't linger.
+  const handleScenarioChange = useCallback((s: ShapeScenarioName) => {
+    setScenario(s);
+    if (s === 'catalog') setMode('static');
+  }, []);
 
   const deviceLabel =
     Platform.OS === 'web' ? 'browser' : `${Platform.OS} simulator/device`;
@@ -289,11 +301,16 @@ export default function App() {
           await sleep(300); // let the new screen mount (and shaders/JIT warm up) before timing it
           await runMountBenchmarkAsync();
 
-          if (suiteCancelledRef.current) break;
-          setSuite({ running: true, status: `${a}/${s}/${c} — frames` });
-          setMode('morph');
-          await sleep(300);
-          await recordFramesAsync();
+          // 'catalog' has no morph implementation (see SCENARIOS' comment above) — skip the
+          // frame-recording step rather than re-measuring the same simple↔complex morph an extra
+          // time under a misleading scenario label.
+          if (s !== 'catalog') {
+            if (suiteCancelledRef.current) break;
+            setSuite({ running: true, status: `${a}/${s}/${c} — frames` });
+            setMode('morph');
+            await sleep(300);
+            await recordFramesAsync();
+          }
 
           if (suiteCancelledRef.current) break;
           setSuite({ running: true, status: `${a}/${s}/${c} — memory` });
@@ -326,6 +343,7 @@ export default function App() {
       'fab-rotate-demo': FabRotatingShapeDemo,
       'responsive-demo': ResponsiveShapeDemo,
       'flex-demo': FlexShapeDemo,
+      'shape-picker-demo': ShapePickerDemo,
       'fab-demo-v1': FabFlowerDemoV1,
       'loading-demo-v1': LoadingIndicatorDemoV1,
       'fab-rotate-demo-v1': FabRotatingShapeDemoV1,
@@ -387,6 +405,12 @@ export default function App() {
           >
             <Text style={styles.buttonText}>Flex fill demo</Text>
           </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.button}
+            onPress={() => setScreen('shape-picker-demo')}
+          >
+            <Text style={styles.buttonText}>Shape picker demo</Text>
+          </TouchableOpacity>
         </View>
         <Text style={styles.subheading}>
           Same screens — custom (v1), same ShapeView-shaped API
@@ -441,7 +465,7 @@ export default function App() {
           label="Scenario"
           value={scenario}
           options={SCENARIOS}
-          onChange={setScenario}
+          onChange={handleScenarioChange}
           disabled={busy}
         />
         <Picker
@@ -456,7 +480,7 @@ export default function App() {
           value={mode}
           options={MODES}
           onChange={setMode}
-          disabled={busy}
+          disabled={busy || scenario === 'catalog'}
         />
 
         <View style={styles.row}>
@@ -470,7 +494,7 @@ export default function App() {
           <TouchableOpacity
             style={styles.button}
             onPress={() => void recordFramesAsync()}
-            disabled={busy || mode !== 'morph'}
+            disabled={busy || mode !== 'morph' || scenario === 'catalog'}
           >
             <Text style={styles.buttonText}>Record frames (5s)</Text>
           </TouchableOpacity>
@@ -505,9 +529,8 @@ export default function App() {
         ) : null}
 
         {lastSummary ? <Text style={styles.summary}>{lastSummary}</Text> : null}
-      </ScrollView>
 
-      <View style={styles.stage} key={runId}>
+        <View style={styles.stage} key={runId}>
         {approach === 'skia' && (
           <ShapeScreenSkia
             scenario={scenario}
@@ -581,6 +604,7 @@ export default function App() {
           />
         )}
       </View>
+      </ScrollView>
     </View>
   );
 }

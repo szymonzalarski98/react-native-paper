@@ -10,13 +10,14 @@ import {
 } from 'react-native-reanimated';
 
 import { ShapeViewV1 } from './ShapeViewV1';
-import { REAL_SHAPES } from '../../shared/realShapes';
+import { REAL_SHAPES, REAL_SHAPES_ORDER } from '../../shared/realShapes';
 
 const SHAPE_SIZE = 40;
 const LEG_DURATION_MS = 700;
 
 // The loop order — any 2+ real shapes work here; it cycles back to index 0 after the last one.
-const LOOP_SHAPES = [REAL_SHAPES.circle, REAL_SHAPES.flower, REAL_SHAPES.sunny];
+// All 34 catalog shapes, not just a hand-picked few.
+const LOOP_SHAPES = REAL_SHAPES_ORDER.map((name) => REAL_SHAPES[name]);
 
 /**
  * `custom` (v1) counterpart of `LoadingIndicatorDemo` — same JSX shape, `ShapeViewV1` swapped in
@@ -52,8 +53,8 @@ export function LoadingIndicatorDemoV1() {
         color="#6750A4"
       />
       <Text style={styles.caption}>
-        Loading indicator morphing through MD3&apos;s real Circle → Flower →
-        Sunny shapes in a loop, for as long as this screen stays mounted —
+        Loading indicator morphing through all {LOOP_SHAPES.length} of MD3&apos;s
+        real shapes in a loop, for as long as this screen stays mounted —
         custom (v1) native renderer.
       </Text>
     </View>

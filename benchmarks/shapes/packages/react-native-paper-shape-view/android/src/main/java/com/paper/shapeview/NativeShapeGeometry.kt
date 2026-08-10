@@ -16,4 +16,7 @@ object NativeShapeGeometry {
 
   /** Mirrors `resampleCubicsForMorph`. */
   external fun resampleForMorph(cubics: FloatArray, pointCount: Int): FloatArray
+
+  /** Mirrors `alignCubicsForMorph`. */
+  external fun alignForMorph(from: FloatArray, to: FloatArray): FloatArray
 }

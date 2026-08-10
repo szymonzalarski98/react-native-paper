@@ -12,6 +12,7 @@ import Svg, { Path } from 'react-native-svg';
 
 import {
   SHAPE_SCENARIOS,
+  alignCubicsForMorph,
   cubicsToSvgPath,
   resampleCubicsForMorph,
   roundedPolygonCubics,
@@ -23,6 +24,7 @@ import {
   useNativeFrameRecorder,
 } from '../../shared/metrics/frame';
 import { MountTimer, type MountResult } from '../../shared/metrics/mount';
+import { REAL_SHAPES, REAL_SHAPES_ORDER } from '../../shared/realShapes';
 
 const SHAPE_SIZE = 48;
 const MORPH_POINT_COUNT = 32;
@@ -65,7 +67,21 @@ export function ShapeScreenSvg({
       .then((result) => onMountResult?.(result, sessionId));
   }
 
+  // `'catalog'` cycles a different real shape per grid cell instead of repeating one scenario
+  // shape `count` times — see `realShapes.ts`'s `REAL_SHAPES_ORDER` doc comment. Mount-only: the
+  // morph branch below is untouched and still always morphs `simple` ↔ `complex`.
+  const catalogD = useMemo(() => {
+    if (scenario !== 'catalog') return null;
+    return Array.from({ length: count }, (_, i) => {
+      const shape = REAL_SHAPES[REAL_SHAPES_ORDER[i % REAL_SHAPES_ORDER.length]];
+      return cubicsToSvgPath(
+        roundedPolygonCubics(shape.vertices, shape.cornerRadii, SHAPE_SIZE)
+      );
+    });
+  }, [scenario, count]);
+
   const staticD = useMemo(() => {
+    if (scenario === 'catalog') return '';
     const scenarioDef = SHAPE_SCENARIOS[scenario];
     return cubicsToSvgPath(
       roundedPolygonCubics(
@@ -91,17 +107,23 @@ export function ShapeScreenSvg({
       ),
     []
   );
+  // Realigned to `startCubics`'s point correspondence — see `alignCubicsForMorph`'s doc comment;
+  // without it, a per-index lerp between two independently-authored shapes' resamples can flip
+  // the outline through itself instead of morphing flat in 2D.
   const endCubics = useMemo(
     () =>
-      resampleCubicsForMorph(
-        roundedPolygonCubics(
-          SHAPE_SCENARIOS.complex.vertices,
-          SHAPE_SCENARIOS.complex.cornerRadius,
-          SHAPE_SIZE
-        ),
-        MORPH_POINT_COUNT
+      alignCubicsForMorph(
+        startCubics,
+        resampleCubicsForMorph(
+          roundedPolygonCubics(
+            SHAPE_SCENARIOS.complex.vertices,
+            SHAPE_SCENARIOS.complex.cornerRadius,
+            SHAPE_SIZE
+          ),
+          MORPH_POINT_COUNT
+        )
       ),
-    []
+    [startCubics]
   );
 
   const progress = useSharedValue(0);
@@ -157,7 +179,10 @@ export function ShapeScreenSvg({
         >
           <Svg width={SHAPE_SIZE} height={SHAPE_SIZE}>
             {mode === 'static' ? (
-              <Path d={staticD} fill="#6750A4" />
+              <Path
+                d={catalogD ? catalogD[i] : staticD}
+                fill="#6750A4"
+              />
             ) : (
               <AnimatedPath animatedProps={animatedProps} fill="#6750A4" />
             )}

@@ -309,11 +309,17 @@ NSString *KeyForShapeIdOrVertices(std::string const &shapeId, std::vector<Float>
                                                                                           radii:fromRadii
                                                                                            size:size
                                                                                      pointCount:pointCount]);
-    _v2ToCubics = FloatVectorFromData([[RNPaperShapePathCache shared] resampledCubicsForKey:toKey
-                                                                                     vertices:toPoints
-                                                                                        radii:toRadii
-                                                                                         size:size
-                                                                                   pointCount:pointCount]);
+    auto toResampled = FloatVectorFromData([[RNPaperShapePathCache shared] resampledCubicsForKey:toKey
+                                                                                         vertices:toPoints
+                                                                                            radii:toRadii
+                                                                                             size:size
+                                                                                       pointCount:pointCount]);
+    // Each endpoint resamples starting from its own vertex 0/winding, which is arbitrary and
+    // independent of the other endpoint's — realign `to`'s point correspondence to `from` here
+    // (not cached: O(pointCount^2) but only runs once per props commit, not per frame) or the
+    // interpolation below pairs up points across the shape and the outline visibly flips through
+    // itself instead of morphing flat. See `ShapeGeometry.cpp`'s `alignForMorph`.
+    _v2ToCubics = papershapeview::alignForMorph(_v2FromCubics, toResampled);
 
     if (newViewProps.morphDurationMs > 0) {
       // Native-driven: the two endpoints are resampled to an identical segment count, so they

@@ -56,3 +56,12 @@ Java_com_paper_shapeview_NativeShapeGeometry_resampleForMorph(JNIEnv* env, jclas
   auto resampled = papershapeview::resampleForMorph(cubicsVec, pointCount);
   return ToJfloatArray(env, resampled);
 }
+
+extern "C" JNIEXPORT jfloatArray JNICALL
+Java_com_paper_shapeview_NativeShapeGeometry_alignForMorph(JNIEnv* env, jclass, jfloatArray from,
+                                                            jfloatArray to) {
+  std::vector<float> fromVec = ToFloatVector(env, from);
+  std::vector<float> toVec = ToFloatVector(env, to);
+  auto aligned = papershapeview::alignForMorph(fromVec, toVec);
+  return ToJfloatArray(env, aligned);
+}

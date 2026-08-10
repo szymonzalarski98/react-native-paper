@@ -10,7 +10,11 @@
 
 export type Point = { x: number; y: number };
 
-export type ShapeScenarioName = 'simple' | 'complex';
+// 'catalog' is a third, orthogonal scenario: instead of one scenario shape repeated `count`
+// times, each grid cell gets a different real shape cycling through `realShapes.ts`'s
+// `REAL_SHAPES_ORDER` (see that file) — mount-only, not part of `SHAPE_SCENARIOS` below, since
+// there's no single `ShapeScenario` for it.
+export type ShapeScenarioName = 'simple' | 'complex' | 'catalog';
 
 export type ShapeScenario = {
   name: ShapeScenarioName;
@@ -24,7 +28,7 @@ export type ShapeScenario = {
   cornerRadius: number | readonly number[];
 };
 
-export const SHAPE_SCENARIOS: Record<ShapeScenarioName, ShapeScenario> = {
+export const SHAPE_SCENARIOS: Record<'simple' | 'complex', ShapeScenario> = {
   // Stand-in for Pill / Circle: few vertices, heavy rounding -> reads as near-circular.
   simple: makeScenario('simple', 6, 0.42),
   // Stand-in for Cookie9 / Burst / Flower: an 8-petal flower, alternating pointy tips (light
@@ -220,6 +224,137 @@ export function resampleCubicsForMorph(
   const result: number[] = [];
   for (let i = 0; i < pointCount; i++) {
     result.push(...lineAsCubic(samples[i], samples[(i + 1) % pointCount]));
+  }
+  return result;
+}
+
+export type CubicPoints = { p0: Point; p1: Point; p2: Point; p3: Point };
+
+export function splitCubicDeCasteljau(
+  c: CubicPoints,
+  u: number
+): [CubicPoints, CubicPoints] {
+  const p01 = { x: c.p0.x * (1 - u) + c.p1.x * u, y: c.p0.y * (1 - u) + c.p1.y * u };
+  const p12 = { x: c.p1.x * (1 - u) + c.p2.x * u, y: c.p1.y * (1 - u) + c.p2.y * u };
+  const p23 = { x: c.p2.x * (1 - u) + c.p3.x * u, y: c.p2.y * (1 - u) + c.p3.y * u };
+
+  const p012 = { x: p01.x * (1 - u) + p12.x * u, y: p01.y * (1 - u) + p12.y * u };
+  const p123 = { x: p12.x * (1 - u) + p23.x * u, y: p12.y * (1 - u) + p23.y * u };
+
+  const pSplit = {
+    x: p012.x * (1 - u) + p123.x * u,
+    y: p012.y * (1 - u) + p123.y * u,
+  };
+
+  return [
+    { p0: c.p0, p1: p01, p2: p012, p3: pSplit },
+    { p0: pSplit, p1: p123, p2: p23, p3: c.p3 },
+  ];
+}
+
+/**
+  * Equalizes cubic segment count by repeatedly splitting the longest cubic curve via
+  * de Casteljau's algorithm until `targetCubicCount` is reached.
+  */
+export function equalizeCubicsDeCasteljau(
+  cubics: readonly number[],
+  targetCubicCount: number
+): number[] {
+  if (cubics.length < 8 || targetCubicCount <= 0) return [...cubics];
+  const list: CubicPoints[] = [];
+  for (let i = 0; i < cubics.length; i += 8) {
+    list.push({
+      p0: { x: cubics[i], y: cubics[i + 1] },
+      p1: { x: cubics[i + 2], y: cubics[i + 3] },
+      p2: { x: cubics[i + 4], y: cubics[i + 5] },
+      p3: { x: cubics[i + 6], y: cubics[i + 7] },
+    });
+  }
+
+  while (list.length < targetCubicCount) {
+    let maxIdx = 0;
+    let maxDist = -1;
+    for (let i = 0; i < list.length; i++) {
+      const dx = list[i].p3.x - list[i].p0.x;
+      const dy = list[i].p3.y - list[i].p0.y;
+      const dist = dx * dx + dy * dy;
+      if (dist > maxDist) {
+        maxDist = dist;
+        maxIdx = i;
+      }
+    }
+    const [left, right] = splitCubicDeCasteljau(list[maxIdx], 0.5);
+    list[maxIdx] = left;
+    list.splice(maxIdx + 1, 0, right);
+  }
+
+  const result: number[] = [];
+  for (const c of list) {
+    result.push(c.p0.x, c.p0.y, c.p1.x, c.p1.y, c.p2.x, c.p2.y, c.p3.x, c.p3.y);
+  }
+  return result;
+}
+
+
+/**
+ * Reorders `to`'s point correspondence with `from` (both outputs of `resampleCubicsForMorph` at
+ * the same `pointCount`) by circular shift and/or winding reversal, picking whichever minimizes
+ * total point-to-point distance. Two independently-authored shapes (arbitrary SVG start point/
+ * winding direction) otherwise pair point i (`from`) with whatever point happened to land at
+ * index i in `to`'s own resample — which can be on the opposite side of the shape. When it is,
+ * every point sweeps across the interior in a coordinated rotation instead of following its
+ * nearest edge, which reads as the shape flipping through a third dimension rather than morphing
+ * flat in 2D.
+ */
+export function alignCubicsForMorph(
+  from: readonly number[],
+  to: readonly number[]
+): number[] {
+  if (to.length !== from.length || from.length < 8) return [...to];
+  const n = from.length / 8;
+
+  const fromPts: Point[] = [];
+  const toPts: Point[] = [];
+  for (let i = 0; i < n; i++) {
+    fromPts.push({ x: from[i * 8], y: from[i * 8 + 1] });
+    toPts.push({ x: to[i * 8], y: to[i * 8 + 1] });
+  }
+
+  const costFor = (shift: number, reversed: boolean): number => {
+    let total = 0;
+    for (let i = 0; i < n; i++) {
+      const j = reversed ? (shift + n - i) % n : (shift + i) % n;
+      const dx = fromPts[i].x - toPts[j].x;
+      const dy = fromPts[i].y - toPts[j].y;
+      total += dx * dx + dy * dy;
+    }
+    return total;
+  };
+
+  let bestShift = 0;
+  let bestReversed = false;
+  let bestCost = costFor(0, false);
+  for (const reversed of [false, true]) {
+    for (let shift = 0; shift < n; shift++) {
+      if (shift === 0 && !reversed) continue; // already have the baseline above
+      const cost = costFor(shift, reversed);
+      if (cost < bestCost) {
+        bestCost = cost;
+        bestShift = shift;
+        bestReversed = reversed;
+      }
+    }
+  }
+
+  if (bestShift === 0 && !bestReversed) return [...to];
+
+  const result: number[] = [];
+  for (let i = 0; i < n; i++) {
+    const j0 = bestReversed ? (bestShift + n - i) % n : (bestShift + i) % n;
+    const j1 = bestReversed
+      ? (bestShift + n - i - 1 + n) % n
+      : (bestShift + i + 1) % n;
+    result.push(...lineAsCubic(toPts[j0], toPts[j1]));
   }
   return result;
 }

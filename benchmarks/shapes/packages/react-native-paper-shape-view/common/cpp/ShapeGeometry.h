@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <vector>
+#include "M3ShapeEngine.h"
 
 namespace papershapeview {
 
@@ -30,4 +31,12 @@ std::vector<float> resampleForMorph(const std::vector<float>& cubics, int pointC
 void lerpInto(std::vector<float>& dst, const std::vector<float>& from,
               const std::vector<float>& to, float t);
 
+// Returns `to` reordered (circular shift, optionally reversed) to whichever correspondence
+// minimizes total point-to-point distance against `from`.
+std::vector<float> alignForMorph(const std::vector<float>& from, const std::vector<float>& to);
+
+// De Casteljau cubic equalization: splits existing Bézier curves until target cubic count is reached.
+std::vector<float> equalizeCubicsDeCasteljau(const std::vector<float>& cubics, int targetCubicCount);
+
 }  // namespace papershapeview
+
