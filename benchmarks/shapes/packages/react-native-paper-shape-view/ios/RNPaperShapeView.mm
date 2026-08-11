@@ -6,6 +6,8 @@
 
 #import "RNPaperShapeView.h"
 
+#include <algorithm>
+
 #import <react/renderer/components/RNPaperShapeViewSpec/ComponentDescriptors.h>
 #import <react/renderer/components/RNPaperShapeViewSpec/EventEmitters.h>
 #import <react/renderer/components/RNPaperShapeViewSpec/Props.h>
@@ -25,7 +27,7 @@ using namespace facebook::react;
  *
  * Cache entries are built via `CGMutablePath` then copied to an immutable `CGPathRef` before
  * being cached (`CGPathCreateCopy`), so nothing can accidentally mutate a shared instance later.
- * Entries stored under a `NSData`-wrapped v2 resampled-cubics key are plain NSData, not CGPath —
+ * Entries stored under a `NSData`-wrapped v2 exact-cubics key are plain NSData, not CGPath —
  * `NSCache` retains/releases both kinds identically via normal Objective-C messaging (CGPathRef
  * is toll-free bridged), so one cache serves both.
  */
@@ -35,11 +37,10 @@ using namespace facebook::react;
 - (CGPathRef)pathForCacheKey:(id<NSCopying>)key cubics:(std::vector<Float> const &)cubics;
 - (CGPathRef)pathForKey:(NSString *)key cubics:(std::vector<Float> const &)cubics;
 - (nullable CGPathRef)cachedPathForShapeId:(NSString *)shapeId;
-- (NSData *)resampledCubicsForKey:(NSString *)key
-                          vertices:(std::vector<papershapeview::Point> const &)vertices
-                             radii:(std::vector<double> const &)radii
-                              size:(double)size
-                        pointCount:(int)pointCount;
+- (NSData *)exactCubicsForKey:(NSString *)key
+                       vertices:(std::vector<papershapeview::Point> const &)vertices
+                          radii:(std::vector<double> const &)radii
+                           size:(double)size;
 @end
 
 @implementation RNPaperShapePathCache {
@@ -143,19 +144,24 @@ static NSData *CacheKeyForCubics(std::vector<Float> const &cubics) {
   return (__bridge CGPathRef)[_cache objectForKey:shapeId];
 }
 
-- (NSData *)resampledCubicsForKey:(NSString *)key
-                          vertices:(std::vector<papershapeview::Point> const &)vertices
-                             radii:(std::vector<double> const &)radii
-                              size:(double)size
-                        pointCount:(int)pointCount {
-  NSString *fullKey = [NSString stringWithFormat:@"%@@%d", key, pointCount];
+/**
+ * Exact (un-resampled) cubics for `key`. Shares `_cache` with the `CGPathRef` static-path entries
+ * but under a suffixed key — `key` alone is also a valid static-path cache key (see
+ * `pathForKey:cubics:`/`cachedPathForShapeId:`), and this cache stores CGPathRef and NSData
+ * interchangeably via plain `id`, so reusing the bare key here would let an exact-cubics NSData
+ * entry silently collide with (and be mis-cast as) a same-`shapeId` CGPathRef entry.
+ */
+- (NSData *)exactCubicsForKey:(NSString *)key
+                       vertices:(std::vector<papershapeview::Point> const &)vertices
+                          radii:(std::vector<double> const &)radii
+                           size:(double)size {
+  NSString *fullKey = [key stringByAppendingString:@"@exact"];
   id cached = [_cache objectForKey:fullKey];
   if (cached != nil) {
     return (NSData *)cached;
   }
   auto cubics = papershapeview::buildRoundedPolygon(vertices, radii, size);
-  auto resampled = papershapeview::resampleForMorph(cubics, pointCount);
-  NSData *data = [NSData dataWithBytes:resampled.data() length:resampled.size() * sizeof(float)];
+  NSData *data = [NSData dataWithBytes:cubics.data() length:cubics.size() * sizeof(float)];
   [_cache setObject:data forKey:fullKey];
   return data;
 }
@@ -220,9 +226,9 @@ NSString *KeyForShapeIdOrVertices(std::string const &shapeId, std::vector<Float>
   // these, the same way Android's RNPaperShapeView.kt lerps its own cached FloatArrays.
   std::vector<Float> _fromCubics;
   std::vector<Float> _toCubics;
-  // v2 morph endpoints: resampled (equal-point-count) cubics, used both for the progress-driven
-  // per-frame lerp (`morphDurationMs == 0`) and as the animation-compatible from/to CGPaths for
-  // the native-driven `CABasicAnimation` (`morphDurationMs > 0`).
+  // v2 morph endpoints: exact (curve-preserving), equal-cubic-count geometry, used both for the
+  // progress-driven per-frame lerp (`morphDurationMs == 0`) and as the animation-compatible
+  // from/to CGPaths for the native-driven `CABasicAnimation` (`morphDurationMs > 0`).
   std::vector<float> _v2FromCubics;
   std::vector<float> _v2ToCubics;
 }
@@ -283,7 +289,6 @@ NSString *KeyForShapeIdOrVertices(std::string const &shapeId, std::vector<Float>
                          to:(RNPaperShapeViewProps const &)newViewProps {
   BOOL hasV2Morph = !newViewProps.morphToVertices.empty() || !newViewProps.morphToShapeId.empty();
   Float size = newViewProps.shapeSize > 0 ? newViewProps.shapeSize : 1.0;
-  int pointCount = newViewProps.morphPointCount > 0 ? newViewProps.morphPointCount : 32;
 
   BOOL endpointsChanged = newViewProps.vertices != oldViewProps.vertices ||
       newViewProps.cornerRadii != oldViewProps.cornerRadii ||
@@ -304,22 +309,23 @@ NSString *KeyForShapeIdOrVertices(std::string const &shapeId, std::vector<Float>
     auto toPoints = PointsFromFlat(newViewProps.morphToVertices);
     auto toRadii = DoublesFromFlat(newViewProps.morphToCornerRadii);
 
-    _v2FromCubics = FloatVectorFromData([[RNPaperShapePathCache shared] resampledCubicsForKey:fromKey
-                                                                                       vertices:fromPoints
-                                                                                          radii:fromRadii
-                                                                                           size:size
-                                                                                     pointCount:pointCount]);
-    auto toResampled = FloatVectorFromData([[RNPaperShapePathCache shared] resampledCubicsForKey:toKey
-                                                                                         vertices:toPoints
-                                                                                            radii:toRadii
-                                                                                             size:size
-                                                                                       pointCount:pointCount]);
-    // Each endpoint resamples starting from its own vertex 0/winding, which is arbitrary and
+    // Equalize both endpoints' exact geometry to the same cubic count via de Casteljau
+    // subdivision (curve-preserving — unlike the old arc-length resample into straight segments)
+    // rather than approximating either shape, so a morph's endpoints stay pixel-identical to that
+    // shape's own static render.
+    auto fromExact = FloatVectorFromData(
+        [[RNPaperShapePathCache shared] exactCubicsForKey:fromKey vertices:fromPoints radii:fromRadii size:size]);
+    auto toExact = FloatVectorFromData(
+        [[RNPaperShapePathCache shared] exactCubicsForKey:toKey vertices:toPoints radii:toRadii size:size]);
+    int targetCount = (int)(std::max(fromExact.size(), toExact.size()) / 8);
+    _v2FromCubics = papershapeview::equalizeCubicsDeCasteljau(fromExact, targetCount);
+    auto toEq = papershapeview::equalizeCubicsDeCasteljau(toExact, targetCount);
+    // Each endpoint's cubics start at its own vertex 0/winding, which is arbitrary and
     // independent of the other endpoint's — realign `to`'s point correspondence to `from` here
-    // (not cached: O(pointCount^2) but only runs once per props commit, not per frame) or the
+    // (not cached: O(n^2) but only runs once per props commit, not per frame) or the
     // interpolation below pairs up points across the shape and the outline visibly flips through
     // itself instead of morphing flat. See `ShapeGeometry.cpp`'s `alignForMorph`.
-    _v2ToCubics = papershapeview::alignForMorph(_v2FromCubics, toResampled);
+    _v2ToCubics = papershapeview::alignForMorph(_v2FromCubics, toEq);
 
     if (newViewProps.morphDurationMs > 0) {
       // Native-driven: the two endpoints are resampled to an identical segment count, so they

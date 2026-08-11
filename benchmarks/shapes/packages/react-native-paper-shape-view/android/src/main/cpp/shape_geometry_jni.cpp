@@ -65,3 +65,12 @@ Java_com_paper_shapeview_NativeShapeGeometry_alignForMorph(JNIEnv* env, jclass, 
   auto aligned = papershapeview::alignForMorph(fromVec, toVec);
   return ToJfloatArray(env, aligned);
 }
+
+extern "C" JNIEXPORT jfloatArray JNICALL
+Java_com_paper_shapeview_NativeShapeGeometry_equalizeCubicsDeCasteljau(JNIEnv* env, jclass,
+                                                                        jfloatArray cubics,
+                                                                        jint targetCubicCount) {
+  std::vector<float> cubicsVec = ToFloatVector(env, cubics);
+  auto equalized = papershapeview::equalizeCubicsDeCasteljau(cubicsVec, targetCubicCount);
+  return ToJfloatArray(env, equalized);
+}

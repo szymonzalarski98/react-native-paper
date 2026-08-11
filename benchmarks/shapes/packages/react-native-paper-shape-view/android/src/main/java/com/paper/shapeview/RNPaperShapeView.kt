@@ -70,6 +70,12 @@ class RNPaperShapeView(context: Context) : View(context) {
 
   private var animator: ValueAnimator? = null
 
+  // Which shape pair `v2FromCubics`/`v2ToCubics` were last built for — lets `commitV2Update`
+  // tell "a genuinely new morph pair arrived" apart from "the same pair got rebuilt" (e.g. a
+  // resize), since only the former should force `progress` back to 0. See the reset below.
+  private var lastMorphFromKey: String? = null
+  private var lastMorphToKey: String? = null
+
   fun setPathData(cubics: FloatArray?) {
     staticPath = cubics?.let { getOrBuildPath(cacheKey(it), it) }
     invalidate()
@@ -193,19 +199,29 @@ class RNPaperShapeView(context: Context) : View(context) {
     if (hasMorph) {
       val toVerts = morphToVertices ?: FloatArray(0)
       val toRadii = morphToCornerRadii ?: FloatArray(0)
-      val fromKey = "${shapeId ?: fallbackKey(verts, radii, size)}@resampled:$morphPointCount"
-      val toKey = "${morphToShapeId ?: fallbackKey(toVerts, toRadii, size)}@resampled:$morphPointCount"
+      val fromKey = shapeId ?: fallbackKey(verts, radii, size)
+      val toKey = morphToShapeId ?: fallbackKey(toVerts, toRadii, size)
+      val isNewPair = fromKey != lastMorphFromKey || toKey != lastMorphToKey
+      lastMorphFromKey = fromKey
+      lastMorphToKey = toKey
 
-      v2FromCubics = getOrBuildResampled(fromKey, verts, radii, size, morphPointCount)
-      // Each endpoint is resampled starting from its own vertex 0/winding, which is arbitrary and
+      // Equalize both endpoints' exact geometry to the same cubic count via de Casteljau
+      // subdivision (curve-preserving — unlike the old arc-length resample into straight
+      // segments) rather than approximating either shape, so a morph's endpoints stay pixel-
+      // identical to that shape's own static render.
+      val fromExact = exactCubicsFor(fromKey, verts, radii, size)
+      val toExact = exactCubicsFor(toKey, toVerts, toRadii, size)
+      val targetCount = maxOf(fromExact.size, toExact.size) / 8
+      val fromEq = NativeShapeGeometry.equalizeCubicsDeCasteljau(fromExact, targetCount)
+      val toEq = NativeShapeGeometry.equalizeCubicsDeCasteljau(toExact, targetCount)
+
+      v2FromCubics = fromEq
+      // Each endpoint's cubics start at its own vertex 0/winding, which is arbitrary and
       // independent of the other endpoint's — realign `to`'s point correspondence to `from` here
-      // (not cached: it's O(pointCount^2) but only runs once per props commit, not per frame) or
-      // the lerp below pairs up points across the shape and the whole outline visibly flips
-      // through itself instead of morphing flat. See `ShapeGeometry.cpp`'s `alignForMorph`.
-      v2ToCubics = NativeShapeGeometry.alignForMorph(
-        v2FromCubics!!,
-        getOrBuildResampled(toKey, toVerts, toRadii, size, morphPointCount)
-      )
+      // (not cached: it's O(n^2) but only runs once per props commit, not per frame) or the lerp
+      // below pairs up points across the shape and the whole outline visibly flips through itself
+      // instead of morphing flat. See `ShapeGeometry.cpp`'s `alignForMorph`.
+      v2ToCubics = NativeShapeGeometry.alignForMorph(fromEq, toEq)
 
       animator?.cancel()
       if (morphDurationMs > 0) {
@@ -223,6 +239,16 @@ class RNPaperShapeView(context: Context) : View(context) {
         }
       } else {
         animator = null
+        if (isNewPair) {
+          // Fabric's shape/morphTo prop commit (this) and Reanimated's UI-thread `progress`
+          // write are two independent dispatches to this thread with no ordering guarantee
+          // between them — without this, a `progress` left over at ~1 from the just-finished
+          // pair can combine with the freshly-built pair here and render `lerp(newFrom, newTo,
+          // staleProgress)` (jumping straight to newTo) for one frame, before the real
+          // `progress = 0` write for the new pair lands a moment later. Forcing it here makes
+          // the new pair always start at its own `from`, regardless of write order.
+          progress = 0f
+        }
         invalidate()
       }
     } else {
@@ -293,7 +319,6 @@ class RNPaperShapeView(context: Context) : View(context) {
      * `pathCacheData` `HashMap` was never evicted).
      */
     private val pathCache = object : LruCache<String, PathEntry>(32) {}
-    private val resampledCache = object : LruCache<String, FloatArray>(32) {}
 
     private class PathEntry(val cubics: FloatArray, val path: Path)
 
@@ -336,18 +361,15 @@ class RNPaperShapeView(context: Context) : View(context) {
       return pathCache.get(shapeId)?.path
     }
 
-    private fun getOrBuildResampled(
-      key: String,
-      vertices: FloatArray,
-      radii: FloatArray,
-      size: Float,
-      pointCount: Int
-    ): FloatArray {
-      resampledCache.get(key)?.let { return it }
+    /** Exact (un-resampled) cubics for `key`, reusing [pathCache]'s cached descriptor when a morph
+     *  endpoint has already been built as a static shape (or vice versa) — one cache for both,
+     *  so a morph's endpoint and the static path it later settles into are the same cached
+     *  geometry, not just visually equal ones. */
+    private fun exactCubicsFor(key: String, vertices: FloatArray, radii: FloatArray, size: Float): FloatArray {
+      pathCache.get(key)?.let { return it.cubics }
       val cubics = NativeShapeGeometry.buildRoundedPolygon(evenVx(vertices), evenVy(vertices), radii, size)
-      val resampled = NativeShapeGeometry.resampleForMorph(cubics, pointCount)
-      resampledCache.put(key, resampled)
-      return resampled
+      getOrBuildPath(key, cubics)
+      return cubics
     }
 
     private fun evenVx(vertices: FloatArray): FloatArray {

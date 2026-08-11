@@ -1,5 +1,6 @@
 // Host-compiled parity test: asserts ShapeGeometry's C++ port matches geometry.ts's output
 // (captured in golden.json / golden_data.h) within 1e-4. Build/run via run_golden_test.sh.
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <vector>
@@ -9,6 +10,7 @@
 
 using papershapeview::alignForMorph;
 using papershapeview::buildRoundedPolygon;
+using papershapeview::equalizeCubicsDeCasteljau;
 using papershapeview::Point;
 using papershapeview::resampleForMorph;
 
@@ -60,14 +62,25 @@ void checkScenario(const char* name, const double* vx, const double* vy, std::si
 }
 
 std::vector<float> makeFlatFromPoints(const std::vector<std::pair<float, float>>& pts) {
-  // Only the (x0, y0) of each 8-float block feeds `alignForMorph`'s point extraction — the rest
-  // (control points, end point) are irrelevant to what it decides, so they're left zeroed here.
+  // Builds a proper closed chain of straight-line cubics connecting consecutive points (same
+  // shape `pushLineAsCubic` produces) rather than zeroing every control point: `alignForMorph`'s
+  // reversed-winding reconstruction now copies and reverses each cubic's own control points, which
+  // is only well-defined when cubic k's p3 equals cubic (k+1)'s p0 — a degenerate fixture with
+  // independently-zeroed control points doesn't form that chain.
   std::vector<float> out;
   out.reserve(pts.size() * 8);
-  for (auto& p : pts) {
-    out.push_back(p.first);
-    out.push_back(p.second);
-    for (int i = 0; i < 6; i++) out.push_back(0.0f);
+  std::size_t n = pts.size();
+  for (std::size_t i = 0; i < n; i++) {
+    const auto& p0 = pts[i];
+    const auto& p3 = pts[(i + 1) % n];
+    out.push_back(p0.first);
+    out.push_back(p0.second);
+    out.push_back(p0.first + (p3.first - p0.first) / 3.0f);
+    out.push_back(p0.second + (p3.second - p0.second) / 3.0f);
+    out.push_back(p0.first + (p3.first - p0.first) * 2.0f / 3.0f);
+    out.push_back(p0.second + (p3.second - p0.second) * 2.0f / 3.0f);
+    out.push_back(p3.first);
+    out.push_back(p3.second);
   }
   return out;
 }
@@ -97,6 +110,60 @@ void checkAlignForMorph() {
   auto alignedNoop = alignForMorph(from, from);
   for (std::size_t i = 0; i < from.size(); i++) {
     expectClose("alignForMorph.noop", i, alignedNoop[i], from[i]);
+  }
+}
+
+void checkAlignForMorphPreservesCurvature() {
+  // Unlike `checkAlignForMorph`'s fixtures (which zero every control point on purpose — see
+  // `makeFlatFromPoints`), these two shapes have real, non-degenerate rounded corners, so a
+  // reconstruction step that discards control points (rebuilding a straight line between anchor
+  // points instead of copying the original cubic) would be caught here.
+  std::vector<Point> squareVerts = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
+  std::vector<double> squareRadii = {0.2};
+  auto squareExact = buildRoundedPolygon(squareVerts, squareRadii, 10.0);
+
+  std::vector<Point> hexVerts = {{0.5, 0}, {1, 0.25}, {1, 0.75}, {0.5, 1}, {0, 0.75}, {0, 0.25}};
+  std::vector<double> hexRadii = {0.15};
+  auto hexExact = buildRoundedPolygon(hexVerts, hexRadii, 10.0);
+
+  // equalizeCubicsDeCasteljau no-op guarantee: the whole fix leans on this — a shape already at
+  // or above the target count comes back byte-for-byte unchanged, not re-subdivided.
+  auto noop = equalizeCubicsDeCasteljau(hexExact, 6);
+  if (noop != hexExact) {
+    std::printf("m3.equalize.noop: expected unchanged output when target <= current count\n");
+    failures++;
+  }
+
+  int targetCount = static_cast<int>(std::max(squareExact.size(), hexExact.size()) / 8);
+  auto fromEq = equalizeCubicsDeCasteljau(squareExact, targetCount);
+  auto toEq = equalizeCubicsDeCasteljau(hexExact, targetCount);
+  auto aligned = alignForMorph(fromEq, toEq);
+
+  std::size_t n = aligned.size() / 8;
+  for (std::size_t i = 0; i < n; i++) {
+    bool matched = false;
+    for (std::size_t j = 0; j < n && !matched; j++) {
+      bool forward = true;
+      bool reversed = true;
+      for (int k = 0; k < 8; k++) {
+        if (std::fabs(aligned[i * 8 + k] - toEq[j * 8 + k]) > kTolerance) forward = false;
+      }
+      for (int p = 0; p < 4; p++) {
+        for (int c = 0; c < 2; c++) {
+          if (std::fabs(aligned[i * 8 + p * 2 + c] - toEq[j * 8 + (3 - p) * 2 + c]) > kTolerance) {
+            reversed = false;
+          }
+        }
+      }
+      matched = forward || reversed;
+    }
+    if (!matched) {
+      std::printf(
+          "alignForMorph.curvature: cubic %zu has no forward-or-reversed match in toEq — control "
+          "points were discarded, not copied\n",
+          i);
+      failures++;
+    }
   }
 }
 
@@ -157,6 +224,7 @@ void checkM3EngineDeCasteljau() {
 int main() {
   checkEmptyInputsDoNotCrash();
   checkAlignForMorph();
+  checkAlignForMorphPreservesCurvature();
   checkM3EngineDeCasteljau();
   checkScenario("simple", simple_vx, simple_vy, simple_vx_len, simple_radii, simple_radii_len,
                 simple_size, simple_cubics, simple_cubics_len, simple_morphPointCount,

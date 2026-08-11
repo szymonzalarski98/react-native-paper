@@ -153,6 +153,142 @@ export function resampleCubicsForMorph(
   return result;
 }
 
+type Cubic = { p0: Point; p1: Point; p2: Point; p3: Point };
+
+function cubicFromFlat(flat: readonly number[], i: number): Cubic {
+  return {
+    p0: { x: flat[i * 8], y: flat[i * 8 + 1] },
+    p1: { x: flat[i * 8 + 2], y: flat[i * 8 + 3] },
+    p2: { x: flat[i * 8 + 4], y: flat[i * 8 + 5] },
+    p3: { x: flat[i * 8 + 6], y: flat[i * 8 + 7] },
+  };
+}
+
+function cubicToFlat(c: Cubic): number[] {
+  return [c.p0.x, c.p0.y, c.p1.x, c.p1.y, c.p2.x, c.p2.y, c.p3.x, c.p3.y];
+}
+
+function distSq(a: Point, b: Point): number {
+  const dx = a.x - b.x;
+  const dy = a.y - b.y;
+  return dx * dx + dy * dy;
+}
+
+/** Splits a cubic at parameter `u` via de Casteljau — the two halves together trace exactly the
+ * same curve as the original (unlike resampling into straight lines), just with an extra control
+ * point at the split. */
+function splitCubic(c: Cubic, u: number): [Cubic, Cubic] {
+  const lerpPt = (a: Point, b: Point): Point => ({
+    x: a.x + (b.x - a.x) * u,
+    y: a.y + (b.y - a.y) * u,
+  });
+  const p01 = lerpPt(c.p0, c.p1);
+  const p12 = lerpPt(c.p1, c.p2);
+  const p23 = lerpPt(c.p2, c.p3);
+  const p012 = lerpPt(p01, p12);
+  const p123 = lerpPt(p12, p23);
+  const splitPoint = lerpPt(p012, p123);
+  return [
+    { p0: c.p0, p1: p01, p2: p012, p3: splitPoint },
+    { p0: splitPoint, p1: p123, p2: p23, p3: c.p3 },
+  ];
+}
+
+/** Grows `cubics` by repeatedly splitting its chord-longest cubic via de Casteljau until it has
+ * at least `targetCubicCount` segments — curve-preserving (unlike `resampleCubicsForMorph`'s
+ * arc-length resample into straight lines), and a no-op if already at or above the target. Mirrors
+ * `common/cpp/ShapeGeometry.cpp`'s `equalizeCubicsDeCasteljau` / `M3ShapeEngine.h`'s
+ * `Shape::equalize_cubics`. */
+export function equalizeCubicsDeCasteljau(
+  cubics: readonly number[],
+  targetCubicCount: number
+): number[] {
+  if (cubics.length < 8 || targetCubicCount <= 0) return [];
+  let list: Cubic[] = [];
+  for (let i = 0; i < cubics.length / 8; i++) list.push(cubicFromFlat(cubics, i));
+
+  while (list.length < targetCubicCount) {
+    let maxIdx = 0;
+    let maxDist = -1;
+    for (let i = 0; i < list.length; i++) {
+      const d = distSq(list[i].p0, list[i].p3);
+      if (d > maxDist) {
+        maxDist = d;
+        maxIdx = i;
+      }
+    }
+    const [left, right] = splitCubic(list[maxIdx], 0.5);
+    list = [...list.slice(0, maxIdx), left, right, ...list.slice(maxIdx + 1)];
+  }
+
+  return list.flatMap(cubicToFlat);
+}
+
+/**
+ * Finds the cyclic shift/winding-reversal of `to` that best matches `from`'s point order (by
+ * anchor-point distance) and returns `to` reordered to that correspondence — every cubic's own
+ * control points are copied wholesale (reversed end-to-end when winding flips), not rebuilt as a
+ * straight line between anchor points, so a fully-arrived morph (`t=1`) stays curve-identical to
+ * that shape's own static render instead of visibly flattening its corners.
+ *
+ * `from`/`to` must have the same cubic count and each form a closed chain (cubic k's `p3` equals
+ * cubic `(k+1)`'s `p0`) — true for `buildRoundedPolygonCubics`/`equalizeCubicsDeCasteljau` output.
+ * Mirrors `common/cpp/ShapeGeometry.cpp`'s (fixed) `alignForMorph`.
+ */
+export function alignCubicsForMorph(from: readonly number[], to: readonly number[]): number[] {
+  if (to.length !== from.length || from.length < 8) return [...to];
+  const n = from.length / 8;
+  const fromPts: Point[] = [];
+  const toPts: Point[] = [];
+  for (let i = 0; i < n; i++) {
+    fromPts.push({ x: from[i * 8], y: from[i * 8 + 1] });
+    toPts.push({ x: to[i * 8], y: to[i * 8 + 1] });
+  }
+
+  const costFor = (shift: number, reversed: boolean): number => {
+    let total = 0;
+    for (let i = 0; i < n; i++) {
+      const j = reversed ? (shift + n - i) % n : (shift + i) % n;
+      total += distSq(fromPts[i], toPts[j]);
+    }
+    return total;
+  };
+
+  let bestShift = 0;
+  let bestReversed = false;
+  let bestCost = costFor(0, false);
+  for (const reversed of [false, true]) {
+    for (let shift = 0; shift < n; shift++) {
+      if (shift === 0 && !reversed) continue;
+      const cost = costFor(shift, reversed);
+      if (cost < bestCost) {
+        bestCost = cost;
+        bestShift = shift;
+        bestReversed = reversed;
+      }
+    }
+  }
+
+  if (bestShift === 0 && !bestReversed) return [...to];
+
+  const result = new Array<number>(to.length);
+  for (let i = 0; i < n; i++) {
+    const idx = bestReversed ? (bestShift + n - i - 1 + n) % n : (bestShift + i) % n;
+    for (let k = 0; k < 8; k++) result[i * 8 + k] = to[idx * 8 + k];
+    if (bestReversed) {
+      // Reverse the cubic's 4 points end-to-end: (p0,p1,p2,p3) -> (p3,p2,p1,p0). Only 2 swaps
+      // needed — swapping k=2,3 too would undo k=0,1's swaps.
+      for (let k = 0; k < 2; k++) {
+        const a = i * 8 + k * 2;
+        const b = i * 8 + (3 - k) * 2;
+        [result[a], result[b]] = [result[b], result[a]];
+        [result[a + 1], result[b + 1]] = [result[b + 1], result[a + 1]];
+      }
+    }
+  }
+  return result;
+}
+
 /** Builds an SVG `d` path string from a flat cubic array. */
 export function cubicsToSvgPath(cubics: readonly number[]): string {
   'worklet';

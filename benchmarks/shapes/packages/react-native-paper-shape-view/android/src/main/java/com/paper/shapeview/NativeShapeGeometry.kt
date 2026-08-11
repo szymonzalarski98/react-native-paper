@@ -19,4 +19,8 @@ object NativeShapeGeometry {
 
   /** Mirrors `alignCubicsForMorph`. */
   external fun alignForMorph(from: FloatArray, to: FloatArray): FloatArray
+
+  /** Grows `cubics` via de Casteljau subdivision until it has at least `targetCubicCount`
+   *  segments, preserving the exact curve (no-op if already at or above the target). */
+  external fun equalizeCubicsDeCasteljau(cubics: FloatArray, targetCubicCount: Int): FloatArray
 }

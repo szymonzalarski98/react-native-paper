@@ -211,14 +211,25 @@ std::vector<float> alignForMorph(const std::vector<float>& from, const std::vect
 
   if (bestShift == 0 && !bestReversed) return to;
 
-  std::vector<double> result;
-  result.reserve(n * 8);
+  // Copy each chosen `to` cubic wholesale (reversing its own point order when the winding
+  // direction flips) rather than rebuilding a straight line between anchor points — the shift/
+  // reversal search above only needs anchor positions to pick the best correspondence, but the
+  // output must keep every cubic's original control points or morphing/settling into a curved
+  // corner would flatten it into a straight edge.
+  std::vector<float> result(to.size());
   for (std::size_t i = 0; i < n; i++) {
-    std::size_t j0 = bestReversed ? (bestShift + n - i) % n : (bestShift + i) % n;
-    std::size_t j1 = bestReversed ? (bestShift + n - i - 1 + n) % n : (bestShift + i + 1) % n;
-    pushLineAsCubic(result, toPts[j0], toPts[j1]);
+    std::size_t idx = bestReversed ? (bestShift + n - i - 1 + n) % n : (bestShift + i) % n;
+    for (int k = 0; k < 8; k++) result[i * 8 + k] = to[idx * 8 + k];
+    if (bestReversed) {
+      // Reverse the cubic's 4 points end-to-end: (p0,p1,p2,p3) -> (p3,p2,p1,p0). Only 2 swaps
+      // needed — looping past k=1 would swap each pair back, undoing the reversal.
+      for (int k = 0; k < 2; k++) {
+        std::swap(result[i * 8 + k * 2], result[i * 8 + (3 - k) * 2]);
+        std::swap(result[i * 8 + k * 2 + 1], result[i * 8 + (3 - k) * 2 + 1]);
+      }
+    }
   }
-  return toFloat(result);
+  return result;
 }
 
 std::vector<float> equalizeCubicsDeCasteljau(const std::vector<float>& cubics, int targetCubicCount) {
