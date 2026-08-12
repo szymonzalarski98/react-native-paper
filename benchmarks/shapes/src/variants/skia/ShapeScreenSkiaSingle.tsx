@@ -26,10 +26,15 @@ import {
 import { useNativeFrameRecorder } from '../../shared/metrics/frame';
 import { MountTimer, type MountResult } from '../../shared/metrics/mount';
 import { REAL_SHAPES, REAL_SHAPES_ORDER } from '../../shared/realShapes';
+import { useShapeLegCycle } from '../../shared/useShapeLegCycle';
 
 const SHAPE_SIZE = 48;
 const MORPH_POINT_COUNT = 32;
 const CELL_SIZE = SHAPE_SIZE + 8;
+const CATALOG_LEG_DURATION_MS = 700;
+// Same catalog order the mount-only `catalogPaths` above cycles through, reused here so
+// `catalog` + `morph` exercises the exact same 34 shapes as `catalog` + `static` does.
+const CATALOG_LOOP_SHAPES = REAL_SHAPES_ORDER.map((name) => REAL_SHAPES[name]);
 
 function buildPath(cubics: readonly number[]): SkPath {
   const path = Skia.Path.Make();
@@ -59,6 +64,60 @@ type Props = {
   frameRecordingActive?: boolean;
   onFrameDeltas?: (deltasMs: number[], sessionId: number) => void;
 };
+
+/**
+ * One `catalog` + `morph` `<Group>`: cycles through all 34 real shapes independently of every
+ * other group (own `useShapeLegCycle`, offset by `index`). Kept as its own component (not a
+ * shared `path` variable read by every group) deliberately — a past bug in this exact file
+ * (fixed before it shipped) let a merged static/morph `path` variable almost read `catalogPaths`
+ * during morph mode too; per-cell state here keeps static and morph fully separate again.
+ */
+function CatalogMorphGroup({
+  index,
+  transform,
+}: {
+  index: number;
+  transform: { translateX: number; translateY: number }[];
+}) {
+  const { fromShape, toShape, progress } = useShapeLegCycle(
+    CATALOG_LOOP_SHAPES,
+    CATALOG_LEG_DURATION_MS,
+    index
+  );
+
+  const fromCubics = useMemo(
+    () =>
+      resampleCubicsForMorph(
+        roundedPolygonCubics(fromShape.vertices, fromShape.cornerRadii, SHAPE_SIZE),
+        MORPH_POINT_COUNT
+      ),
+    [fromShape]
+  );
+  const toCubics = useMemo(
+    () =>
+      alignCubicsForMorph(
+        fromCubics,
+        resampleCubicsForMorph(
+          roundedPolygonCubics(toShape.vertices, toShape.cornerRadii, SHAPE_SIZE),
+          MORPH_POINT_COUNT
+        )
+      ),
+    [fromCubics, toShape]
+  );
+  const matchedStart = useMemo(() => buildPath(fromCubics), [fromCubics]);
+  const matchedEnd = useMemo(() => buildPath(toCubics), [toCubics]);
+
+  const morphedPath = useDerivedValue(() => {
+    'worklet';
+    return matchedEnd.interpolate(matchedStart, progress.value) ?? matchedEnd;
+  }, [matchedStart, matchedEnd]);
+
+  return (
+    <Group transform={transform}>
+      <Path path={morphedPath} color="#6750A4" />
+    </Group>
+  );
+}
 
 /**
  * Fairness variant of `ShapeScreenSkia`: one `<Canvas>` holding all `count` shapes (positioned by
@@ -156,9 +215,11 @@ export function ShapeScreenSkiaSingle({
 
   const progress = useSharedValue(0);
   useEffect(() => {
-    if (mode !== 'morph') return;
+    // `catalog` + `morph` is driven per-group by `CatalogMorphGroup` below, not this shared
+    // simple↔complex loop.
+    if (mode !== 'morph' || scenario === 'catalog') return;
     progress.value = withRepeat(withTiming(1, { duration: 900 }), -1, true);
-  }, [mode, progress]);
+  }, [mode, scenario, progress]);
 
   const morphedPath = useDerivedValue(() => {
     'worklet';
@@ -187,16 +248,13 @@ export function ShapeScreenSkiaSingle({
         {Array.from({ length: count }).map((_, i) => {
           const col = i % cols;
           const row = Math.floor(i / cols);
-          return (
-            <Group
-              key={i}
-              transform={[
-                {
-                  translateX: col * CELL_SIZE + 4,
-                  translateY: row * CELL_SIZE + 4,
-                },
-              ]}
-            >
+          const transform = [
+            { translateX: col * CELL_SIZE + 4, translateY: row * CELL_SIZE + 4 },
+          ];
+          return scenario === 'catalog' && mode === 'morph' ? (
+            <CatalogMorphGroup key={i} index={i} transform={transform} />
+          ) : (
+            <Group key={i} transform={transform}>
               <Path
                 path={
                   mode === 'static' && catalogPaths ? catalogPaths[i] : path!

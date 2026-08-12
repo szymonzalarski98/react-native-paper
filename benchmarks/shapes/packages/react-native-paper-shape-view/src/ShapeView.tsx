@@ -10,12 +10,23 @@ import {
 } from 'react-native';
 
 import Animated, {
+  runOnJS,
   useAnimatedProps,
+  useAnimatedReaction,
   useSharedValue,
   type SharedValue,
 } from 'react-native-reanimated';
 
 import NativeShapeView from './RNPaperShapeViewNativeComponent';
+
+/**
+ * DEBUG — Krok 4 (test izolujący wyścigu Reanimated vs Fabric):
+ * `true`  → `progress` idzie przez React state + zwykły prop Fabric (wolne, bez fast path).
+ * `false` → produkcyjna ścieżka `useAnimatedProps` (Reanimated UI-thread).
+ *
+ * Po teście ustaw z powrotem na `false` albo usuń tę flagę.
+ */
+export const PROGRESS_VIA_REACT_STATE = false;
 
 /**
  * A rounded polygon: normalized [0, 1] vertices plus corner rounding. Matches `realShapes.ts`'s
@@ -98,7 +109,10 @@ type NativePropsArgs = {
   morphPointCount?: number;
   color?: ColorValue;
   resolvedSize: number | undefined;
-  animatedProps: Record<string, unknown>;
+  /** Reanimated fast-path mapper output — omitted when [progressValue] is set. */
+  animatedProps?: Record<string, unknown>;
+  /** Krok 4: plain Fabric `progress` from React state (same commit batch as vertices). */
+  progressValue?: number;
 };
 
 /**
@@ -117,6 +131,7 @@ function buildNativeProps(args: NativePropsArgs) {
     color,
     resolvedSize,
     animatedProps,
+    progressValue,
   } = args;
   const from = flatten(shape);
   const to = morphTo ? flatten(morphTo) : undefined;
@@ -152,11 +167,27 @@ function buildNativeProps(args: NativePropsArgs) {
         ? Math.max(32, shape.vertices.length, morphTo.vertices.length)
         : undefined),
     // 0 is native's "externally driven" sentinel — kept out of the public API.
-    morphDurationMs: to ? (progress ? 0 : morphDuration) : undefined,
-    // Only subscribe when something actually drives it: at high instance counts, a per-view
-    // Reanimated mapper that never fires still costs setup time this component exists to measure.
-    animatedProps: progress ? animatedProps : undefined,
+    morphDurationMs: to ? (progress || progressValue != null ? 0 : morphDuration) : undefined,
+    ...(progressValue != null ? { progress: progressValue } : {}),
+    animatedProps:
+      progress && progressValue == null ? animatedProps : undefined,
   };
+}
+
+/** Mirrors a Reanimated `SharedValue` into React state — Krok 4 isolation test only. */
+function useProgressReactState(driver: SharedValue<number>): number {
+  const [value, setValue] = React.useState(() => driver.value);
+  const setValueJs = React.useCallback((next: number) => {
+    setValue((prev) => (prev === next ? prev : next));
+  }, []);
+  useAnimatedReaction(
+    () => driver.value,
+    (next) => {
+      runOnJS(setValueJs)(next);
+    },
+    [driver, setValueJs]
+  );
+  return value;
 }
 
 type SizedProps = Omit<ShapeViewProps, 'size'> & { size: number };
@@ -168,17 +199,18 @@ type SizedProps = Omit<ShapeViewProps, 'size'> & { size: number };
  * cost real per-instance setup time at `count: 100` if they lived in one component shared with the
  * sizeless path (measured: ~2.5x slower mount at `count: 100` when they did — see git history).
  */
-function SizedShapeView({
-  shape,
-  size,
-  color,
-  morphTo,
-  progress,
-  morphDuration = 900,
-  morphPointCount,
-  style,
-  ...rest
-}: SizedProps) {
+function SizedShapeViewReanimated(props: SizedProps) {
+  const {
+    shape,
+    size,
+    color,
+    morphTo,
+    progress,
+    morphDuration = 900,
+    morphPointCount,
+    style,
+    ...rest
+  } = props;
   const local = useSharedValue(0);
   const driver = progress ?? local;
   const animatedProps = useAnimatedProps(() => ({ progress: driver.value }));
@@ -204,12 +236,55 @@ function SizedShapeView({
   );
 }
 
+/** Krok 4: progress co klatkę przez React commit (wolne — celowo, do diagnostyki wyścigu). */
+function SizedShapeViewReactProgress(props: SizedProps) {
+  const {
+    shape,
+    size,
+    color,
+    morphTo,
+    progress,
+    morphDuration = 900,
+    morphPointCount,
+    style,
+    ...rest
+  } = props;
+  const progressValue = useProgressReactState(progress!);
+
+  const nativeProps = buildNativeProps({
+    shape,
+    morphTo,
+    progress,
+    morphDuration,
+    morphPointCount,
+    color,
+    resolvedSize: size,
+    progressValue,
+  });
+  if (!nativeProps) return null;
+
+  return (
+    <NativeShapeView
+      {...rest}
+      style={[{ width: size, height: size }, style]}
+      {...nativeProps}
+    />
+  );
+}
+
+function SizedShapeView(props: SizedProps) {
+  if (PROGRESS_VIA_REACT_STATE && props.progress) {
+    return <SizedShapeViewReactProgress {...props} />;
+  }
+  return <SizedShapeViewReanimated {...props} />;
+}
+
 /**
  * The sizeless flex-child path — see `ShapeViewProps.size`'s doc comment and
  * `RFC-shapes-api.md` §4.3.2. Only reached when `size` is omitted, so its extra measuring hooks
  * never run for the (common) explicit-size case.
  */
-function SizelessShapeView({
+function SizelessShapeViewReanimated({
   shape,
   color,
   morphTo,
@@ -218,29 +293,15 @@ function SizelessShapeView({
   morphPointCount,
   style,
   onLayout,
+  measuredSize,
+  wrapperRef,
+  handleLayout,
   ...rest
-}: Omit<ShapeViewProps, 'size'>) {
-  const [measuredSize, setMeasuredSize] = React.useState<number | undefined>(
-    undefined
-  );
-  const wrapperRef = React.useRef<View>(null);
-
-  const handleLayout = React.useCallback(
-    (event: LayoutChangeEvent) => {
-      onLayout?.(event);
-      // `event.nativeEvent.layout` can lag one cycle behind the view's real current layout on
-      // Android in nested-flex-sibling-resize scenarios (see RFC-shapes-api.md §4.3.2's Android
-      // robustness note) — re-query the wrapper's live frame via `measure()` instead of trusting
-      // the event's embedded payload, which sidesteps that staleness.
-      wrapperRef.current?.measure((_x, _y, width, height) => {
-        if (width <= 0 || height <= 0) return; // transient/degenerate pass — wait for the next one
-        const next = Math.floor(Math.min(width, height));
-        setMeasuredSize((prev) => (prev === next ? prev : next));
-      });
-    },
-    [onLayout]
-  );
-
+}: Omit<ShapeViewProps, 'size'> & {
+  measuredSize: number | undefined;
+  wrapperRef: React.RefObject<View | null>;
+  handleLayout: (event: LayoutChangeEvent) => void;
+}) {
   const local = useSharedValue(0);
   const driver = progress ?? local;
   const animatedProps = useAnimatedProps(() => ({ progress: driver.value }));
@@ -256,12 +317,6 @@ function SizelessShapeView({
     animatedProps,
   });
 
-  // Sizeless mode: this wrapper is the actual flex child (`...rest`/`style` land here, not on the
-  // native shape view), measured via onLayout rather than a native auto-resize — there's no Fabric
-  // hook for "tell me my resolved layout size" that native drawing could read directly (the same
-  // reason Skia's <Canvas> deprecates onLayout on the new architecture and pushes callers to its
-  // own JS-side onSize callback instead — see RFC-shapes-api.md §4.3.2). Nothing renders until the
-  // first layout pass reports real dimensions.
   return (
     <View
       {...rest}
@@ -271,22 +326,108 @@ function SizelessShapeView({
     >
       {nativeProps && (
         <AnimatedShapeView
-          style={
-            // `maxWidth`/`maxHeight` clamp this against the wrapper's *current* layout box in case
-            // `measuredSize` is ever briefly stale relative to it (e.g. right after a resize,
-            // before the next onLayout catches up) — without this, an oversized explicit
-            // width/height would overflow past the wrapper rather than being constrained to it.
-            {
-              width: measuredSize,
-              height: measuredSize,
-              maxWidth: '100%',
-              maxHeight: '100%',
-            }
-          }
+          style={{
+            width: measuredSize,
+            height: measuredSize,
+            maxWidth: '100%',
+            maxHeight: '100%',
+          }}
           {...nativeProps}
         />
       )}
     </View>
+  );
+}
+
+function SizelessShapeViewReactProgress({
+  shape,
+  color,
+  morphTo,
+  progress,
+  morphDuration = 900,
+  morphPointCount,
+  style,
+  onLayout,
+  measuredSize,
+  wrapperRef,
+  handleLayout,
+  ...rest
+}: Omit<ShapeViewProps, 'size'> & {
+  measuredSize: number;
+  wrapperRef: React.RefObject<View | null>;
+  handleLayout: (event: LayoutChangeEvent) => void;
+}) {
+  const progressValue = useProgressReactState(progress!);
+
+  const nativeProps = buildNativeProps({
+    shape,
+    morphTo,
+    progress,
+    morphDuration,
+    morphPointCount,
+    color,
+    resolvedSize: measuredSize,
+    progressValue,
+  });
+
+  return (
+    <View
+      {...rest}
+      ref={wrapperRef}
+      style={[styles.fill, style]}
+      onLayout={handleLayout}
+    >
+      {nativeProps && (
+        <NativeShapeView
+          style={{
+            width: measuredSize,
+            height: measuredSize,
+            maxWidth: '100%',
+            maxHeight: '100%',
+          }}
+          {...nativeProps}
+        />
+      )}
+    </View>
+  );
+}
+
+function SizelessShapeView(props: Omit<ShapeViewProps, 'size'>) {
+  const [measuredSize, setMeasuredSize] = React.useState<number | undefined>(
+    undefined
+  );
+  const wrapperRef = React.useRef<View>(null);
+
+  const handleLayout = React.useCallback(
+    (event: LayoutChangeEvent) => {
+      props.onLayout?.(event);
+      wrapperRef.current?.measure((_x, _y, width, height) => {
+        if (width <= 0 || height <= 0) return;
+        const next = Math.floor(Math.min(width, height));
+        setMeasuredSize((prev) => (prev === next ? prev : next));
+      });
+    },
+    [props.onLayout]
+  );
+
+  if (PROGRESS_VIA_REACT_STATE && props.progress && measuredSize != null) {
+    return (
+      <SizelessShapeViewReactProgress
+        {...props}
+        measuredSize={measuredSize}
+        wrapperRef={wrapperRef}
+        handleLayout={handleLayout}
+      />
+    );
+  }
+
+  return (
+    <SizelessShapeViewReanimated
+      {...props}
+      measuredSize={measuredSize}
+      wrapperRef={wrapperRef}
+      handleLayout={handleLayout}
+    />
   );
 }
 

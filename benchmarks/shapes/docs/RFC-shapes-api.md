@@ -71,7 +71,9 @@ Full tables and caveats in `RESULTS.md`. The decision-relevant results, from the
 `custom-v2` holds a pinned 60 fps in every cell on both platforms. `custom` (v1) matches it
 everywhere **except** Android at count 100, where it reads 56.0 fps — consistent with writing a
 `progress` prop across 100 views every frame. That is v2's entire measured advantage: **one cell,
-4 fps, at a shape count real UI is unlikely to reach.**
+4 fps, at a shape count real UI is unlikely to reach.** (Pre–`pendingPair`-fix Android at count 100
+also had a correctness bug on `catalog`+`morph` — see `docs/android-morph-pending-pair-sync.md`; FPS
+after that fix needs a fresh Release run.)
 
 Against that, `custom-v2` is the **slowest of all four** to mount from count 20 upward on both
 platforms — ~2× v1 at count 20 and ~2.7–3.8× at count 100. Reproduced across three Android runs and
@@ -129,6 +131,12 @@ Worth recording because both are cautionary for anyone extending this component:
 
 **Design consequence for the API below**: a size-derived cache key is load-bearing, so `size` must be
 a stable per-render `number` (§4.3.1), and any cache keyed by hash must verify contents.
+
+3. **Externally-driven morph could render wrong shapes at high count on Android.** Reanimated's
+   per-frame `progress` commit and Fabric's geometry props are independent dispatches; on Android
+   geometry also goes through per-field setters and `post { commitV2Update() }`. Fixed by
+   **`pendingPair` sync** in `RNPaperShapeView.kt` — see `docs/android-morph-pending-pair-sync.md`.
+   A straight port to iOS was tried and reverted (broke animation). iOS Release glitch may remain.
 
 ### 3.5 Confidence limits
 

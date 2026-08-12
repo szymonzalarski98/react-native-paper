@@ -44,10 +44,47 @@ cache-miss/rebuild churn. Most of these 34 shapes are sampled from Figma SVG exp
 `svgToShape/svg-to-shape.js` (approximate: 60 evenly-spaced points, uniform guessed corner
 rounding), not exact MD3 control-point data like `circle`/`flower`/`sunny`'s AndroidX-derived
 entries in the same file — their license/provenance hasn't been verified, so confirm that before
-citing `catalog`-based numbers in #4984 itself. **`catalog` is mount-only** — every variant
-screen's morph logic is untouched and still always morphs `simple` ↔ `complex` regardless of this
-selection, so the "Mode" picker and "Record frames" are disabled when `catalog` is selected, and
-`runFullSuite` skips the frame-recording step for it.
+citing `catalog`-based numbers in #4984 itself.
+
+`catalog` supports both `static` and `morph` mode. In `static` mode it's one different shape per
+grid cell, as above. In `morph` mode, each grid cell independently and continuously cycles through
+all 34 shapes in `REAL_SHAPES_ORDER` (the same technique `LoadingIndicatorDemo` uses, factored out
+into `src/shared/useShapeLegCycle.ts`), offset by its own cell index so cells show different shapes
+at any instant — instead of the fixed `simple` ↔ `complex` pair every other scenario's `morph` mode
+uses. This is the only scenario that exercises morphing at real, non-uniform catalog vertex counts
+(e.g. `circle`'s 60 vertices vs. `hexagon`'s 6) and repeatedly re-pays the one-time-per-pair cost of
+aligning/equalizing two independently-authored shapes' geometry (`alignCubicsForMorph`/
+`alignForMorph`, `equalizeCubicsDeCasteljau` — see `packages/react-native-paper-shape-view/`'s
+section below) — `simple`/`complex`'s fixed pair only pays that cost once per 5s frame-recording
+window, which would otherwise hide any regression there.
+
+Android and iOS: externally-driven `progress` on this scenario required native morph-sync fixes
+(`pendingPair` on Android, `_rejectHighProgress` on iOS) to avoid wrong-shape frames under load — see
+[`docs/android-morph-pending-pair-sync.md`](docs/android-morph-pending-pair-sync.md) and
+[`docs/ios-morph-glitch-investigation.md`](docs/ios-morph-glitch-investigation.md). Re-benchmark
+Release after those fixes before updating `results/RESULTS.md`; compare against
+`results/baseline/` (see below).
+
+### Baseline vs post-fix runs
+
+| Folder | Purpose |
+|---|---|
+| `results/baseline/` | Frozen **pre morph-sync-fix** numbers (`note: "pre-morph-sync-fix"`). See `results/baseline/README.md`. |
+| `results/results.json` | Append-only source of truth; merge new runs here with `note: "post-morph-sync-fix"`. |
+
+**Workflow:**
+
+1. **Baseline (if missing `catalog` rows):** stash native morph-sync changes, Release build, run
+   full suite or at least `custom-v2`/`catalog`/`100`/morph on both platforms, tag records
+   `pre-morph-sync-fix`, save to `results/baseline/results.json`.
+2. **Post-fix:** restore native changes, same devices, same Release builds, same matrix. Tag
+   `post-morph-sync-fix`, merge into `results/results.json`.
+3. Regenerate baseline slice: `node scripts/extract-baseline.mjs` (add `--include-catalog` once
+   catalog baseline exists).
+
+The July 2026 baseline in `results/baseline/` covers **`simple`/`complex` only** (216 records,
+6 approaches × 2 scenarios × 3 counts × 3 metrics × 2 platforms). Full suite today is
+**6×3×3 = 162 cells per platform** because `catalog` was added later.
 
 ## Running the in-app metrics (mount latency, frame timing, memory)
 
@@ -306,6 +343,9 @@ metro.config.js                   adds `web` to resolver.platforms (Expo's defau
                                    "Running on web" below)
 src/
   shared/geometry.ts              synthetic shapes + morph point-resampling, used by every variant
+  shared/realShapes.ts            REAL_SHAPES / REAL_SHAPES_ORDER, the 34-shape MD3 catalog
+  shared/useShapeLegCycle.ts      per-cell continuous shape-to-shape cycling (LoadingIndicatorDemo,
+                                   `catalog` + `morph` in every variant screen above)
   shared/metrics/mount.ts         mount-latency harness (performance.mark/measure)
   shared/metrics/frame.ts         frame-timing harness (native useFrameCallback / web rAF)
   shared/metrics/memory.ts        cross-platform memory sampler, degrades to "unsupported"

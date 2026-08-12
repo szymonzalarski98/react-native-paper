@@ -55,9 +55,9 @@ const APPROACHES: Approach[] =
     ? ['svg', 'custom', 'svg-single']
     : ['skia', 'svg', 'custom', 'custom-v2', 'skia-single', 'svg-single'];
 const MEASURABLE_APPROACHES = APPROACHES;
-// 'catalog' cycles all 34 real shapes from `shared/realShapes.ts` one-per-cell — mount-only (its
-// morph branch in every variant screen is untouched and always morphs `simple` ↔ `complex`
-// regardless of this selection), so its frame-recording step is skipped in `runFullSuite` below.
+// 'catalog' cycles all 34 real shapes from `shared/realShapes.ts` one-per-cell, both statically
+// (one shape per grid cell) and, in 'morph' mode, each cell independently cycling through the
+// whole catalog (see the variant screens' `CatalogMorphCell`/`CatalogMorphGroup`).
 const SCENARIOS: ShapeScenarioName[] = ['simple', 'complex', 'catalog'];
 const MODES: Array<'static' | 'morph'> = ['static', 'morph'];
 const MOUNT_SAMPLE_TARGET = 20;
@@ -116,13 +116,6 @@ export default function App() {
   // `approach`/`scenario`/`count`/`mode` state directly (which would go stale across remounts).
   const runParamsRef = useRef({ approach, scenario, count, mode });
   runParamsRef.current = { approach, scenario, count, mode };
-
-  // 'catalog' has no morph implementation (see SCENARIOS' comment above) — force back to
-  // 'static' when it's selected so a stale 'morph' mode from a previous scenario can't linger.
-  const handleScenarioChange = useCallback((s: ShapeScenarioName) => {
-    setScenario(s);
-    if (s === 'catalog') setMode('static');
-  }, []);
 
   const deviceLabel =
     Platform.OS === 'web' ? 'browser' : `${Platform.OS} simulator/device`;
@@ -193,7 +186,10 @@ export default function App() {
         ...prev,
         buildResultRecord({
           approach: a,
-          scenario: 'simple-to-complex-morph',
+          // 'catalog' + morph cycles through all 34 real shapes (see the variant screens'
+          // `CatalogMorphCell`/`CatalogMorphGroup`) — only 'simple'/'complex' still morph the
+          // fixed synthetic pair this label names.
+          scenario: s === 'catalog' ? 'catalog' : 'simple-to-complex-morph',
           count: c,
           metric: 'frame',
           value: summary.averageFps,
@@ -301,16 +297,11 @@ export default function App() {
           await sleep(300); // let the new screen mount (and shaders/JIT warm up) before timing it
           await runMountBenchmarkAsync();
 
-          // 'catalog' has no morph implementation (see SCENARIOS' comment above) — skip the
-          // frame-recording step rather than re-measuring the same simple↔complex morph an extra
-          // time under a misleading scenario label.
-          if (s !== 'catalog') {
-            if (suiteCancelledRef.current) break;
-            setSuite({ running: true, status: `${a}/${s}/${c} — frames` });
-            setMode('morph');
-            await sleep(300);
-            await recordFramesAsync();
-          }
+          if (suiteCancelledRef.current) break;
+          setSuite({ running: true, status: `${a}/${s}/${c} — frames` });
+          setMode('morph');
+          await sleep(300);
+          await recordFramesAsync();
 
           if (suiteCancelledRef.current) break;
           setSuite({ running: true, status: `${a}/${s}/${c} — memory` });
@@ -465,7 +456,7 @@ export default function App() {
           label="Scenario"
           value={scenario}
           options={SCENARIOS}
-          onChange={handleScenarioChange}
+          onChange={setScenario}
           disabled={busy}
         />
         <Picker
@@ -480,7 +471,7 @@ export default function App() {
           value={mode}
           options={MODES}
           onChange={setMode}
-          disabled={busy || scenario === 'catalog'}
+          disabled={busy}
         />
 
         <View style={styles.row}>
@@ -494,7 +485,7 @@ export default function App() {
           <TouchableOpacity
             style={styles.button}
             onPress={() => void recordFramesAsync()}
-            disabled={busy || mode !== 'morph' || scenario === 'catalog'}
+            disabled={busy || mode !== 'morph'}
           >
             <Text style={styles.buttonText}>Record frames (5s)</Text>
           </TouchableOpacity>

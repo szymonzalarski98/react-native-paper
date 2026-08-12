@@ -348,13 +348,29 @@ export function alignCubicsForMorph(
 
   if (bestShift === 0 && !bestReversed) return [...to];
 
-  const result: number[] = [];
+  // Copy each chosen `to` cubic wholesale (reversing its own point order when the winding
+  // direction flips) rather than rebuilding a straight line between anchor points — the shift/
+  // reversal search above only needs anchor positions to pick the best correspondence, but the
+  // output must keep every cubic's original control points or morphing/settling into a curved
+  // corner would flatten it into a straight edge. Mirrors `ShapeGeometry.cpp`'s `alignForMorph`.
+  const result: number[] = new Array(to.length);
   for (let i = 0; i < n; i++) {
-    const j0 = bestReversed ? (bestShift + n - i) % n : (bestShift + i) % n;
-    const j1 = bestReversed
-      ? (bestShift + n - i - 1 + n) % n
-      : (bestShift + i + 1) % n;
-    result.push(...lineAsCubic(toPts[j0], toPts[j1]));
+    const idx = bestReversed ? (bestShift + n - i - 1 + n) % n : (bestShift + i) % n;
+    for (let k = 0; k < 8; k++) result[i * 8 + k] = to[idx * 8 + k];
+    if (bestReversed) {
+      // Reverse the cubic's 4 points end-to-end: (p0,p1,p2,p3) -> (p3,p2,p1,p0). Only 2 swaps
+      // needed — looping past k=1 would swap each pair back, undoing the reversal.
+      for (let k = 0; k < 2; k++) {
+        [result[i * 8 + k * 2], result[i * 8 + (3 - k) * 2]] = [
+          result[i * 8 + (3 - k) * 2],
+          result[i * 8 + k * 2],
+        ];
+        [result[i * 8 + k * 2 + 1], result[i * 8 + (3 - k) * 2 + 1]] = [
+          result[i * 8 + (3 - k) * 2 + 1],
+          result[i * 8 + k * 2 + 1],
+        ];
+      }
+    }
   }
   return result;
 }

@@ -20,9 +20,15 @@ import {
 import { useNativeFrameRecorder } from '../../shared/metrics/frame';
 import { MountTimer, type MountResult } from '../../shared/metrics/mount';
 import { REAL_SHAPES, REAL_SHAPES_ORDER } from '../../shared/realShapes';
+import { useShapeLegCycle } from '../../shared/useShapeLegCycle';
 
 const SHAPE_SIZE = 48;
 const MORPH_POINT_COUNT = 32;
+const CATALOG_LEG_DURATION_MS = 700;
+// Same catalog order the mount-only `catalogCubics` above cycles through, reused here so
+// `catalog` + `morph` exercises the exact same 34 shapes (and cache-eviction pressure) as
+// `catalog` + `static` does.
+const CATALOG_LOOP_SHAPES = REAL_SHAPES_ORDER.map((name) => REAL_SHAPES[name]);
 
 // `RNPaperShapeView.kt`'s `onDraw` draws `pathData` straight onto its `Canvas`, unscaled, and
 // that `Canvas` is in raw physical pixels on Android (a view laid out at `SHAPE_SIZE` dp is
@@ -46,6 +52,60 @@ type Props = {
   frameRecordingActive?: boolean;
   onFrameDeltas?: (deltasMs: number[], sessionId: number) => void;
 };
+
+/**
+ * One `catalog` + `morph` grid cell: cycles through all 34 real shapes independently of every
+ * other cell (own `useShapeLegCycle`, offset by `index`), rebuilding `fromPathData`/`toPathData`
+ * each leg instead of once at mount — exercises `RNPaperShapeView`'s v1 path cache the same way
+ * the mount-only `catalog` scenario already does for static shapes.
+ */
+function CatalogMorphCell({
+  index,
+  onLayout,
+}: {
+  index: number;
+  onLayout: () => void;
+}) {
+  const { fromShape, toShape, progress } = useShapeLegCycle(
+    CATALOG_LOOP_SHAPES,
+    CATALOG_LEG_DURATION_MS,
+    index
+  );
+
+  const fromCubics = useMemo(
+    () =>
+      resampleCubicsForMorph(
+        roundedPolygonCubics(fromShape.vertices, fromShape.cornerRadii, NATIVE_SHAPE_SIZE),
+        MORPH_POINT_COUNT
+      ),
+    [fromShape]
+  );
+  const toCubics = useMemo(
+    () =>
+      alignCubicsForMorph(
+        fromCubics,
+        resampleCubicsForMorph(
+          roundedPolygonCubics(toShape.vertices, toShape.cornerRadii, NATIVE_SHAPE_SIZE),
+          MORPH_POINT_COUNT
+        )
+      ),
+    [fromCubics, toShape]
+  );
+
+  const animatedProps = useAnimatedProps(() => ({ progress: progress.value }));
+
+  return (
+    <View style={styles.cell} onLayout={onLayout}>
+      <AnimatedShapeView
+        style={styles.canvas}
+        fromPathData={fromCubics}
+        toPathData={toCubics}
+        animatedProps={animatedProps}
+        color="#6750A4"
+      />
+    </View>
+  );
+}
 
 export function ShapeScreenCustom({
   scenario,
@@ -126,9 +186,11 @@ export function ShapeScreenCustom({
 
   const progress = useSharedValue(0);
   useEffect(() => {
-    if (mode !== 'morph') return;
+    // `catalog` + `morph` is driven per-cell by `CatalogMorphCell` below, not this shared
+    // simple↔complex loop.
+    if (mode !== 'morph' || scenario === 'catalog') return;
     progress.value = withRepeat(withTiming(1, { duration: 900 }), -1, true);
-  }, [mode, progress]);
+  }, [mode, scenario, progress]);
 
   // Written every frame from a UI-thread worklet straight into the Fabric shadow-node prop — the
   // native view rebuilds its interpolated Path/CGPath from its own cached `fromPathData`/
@@ -144,29 +206,37 @@ export function ShapeScreenCustom({
 
   return (
     <View style={styles.grid}>
-      {Array.from({ length: count }).map((_, i) => (
-        <View
-          key={i}
-          style={styles.cell}
-          onLayout={timerRef.current!.onShapeLayout}
-        >
-          {mode === 'static' ? (
-            <RNPaperShapeView
-              style={styles.canvas}
-              pathData={catalogCubics ? catalogCubics[i] : staticCubics!}
-              color="#6750A4"
-            />
-          ) : (
-            <AnimatedShapeView
-              style={styles.canvas}
-              fromPathData={matchedStart}
-              toPathData={matchedEnd}
-              animatedProps={animatedProps}
-              color="#6750A4"
-            />
-          )}
-        </View>
-      ))}
+      {Array.from({ length: count }).map((_, i) =>
+        scenario === 'catalog' && mode === 'morph' ? (
+          <CatalogMorphCell
+            key={i}
+            index={i}
+            onLayout={timerRef.current!.onShapeLayout}
+          />
+        ) : (
+          <View
+            key={i}
+            style={styles.cell}
+            onLayout={timerRef.current!.onShapeLayout}
+          >
+            {mode === 'static' ? (
+              <RNPaperShapeView
+                style={styles.canvas}
+                pathData={catalogCubics ? catalogCubics[i] : staticCubics!}
+                color="#6750A4"
+              />
+            ) : (
+              <AnimatedShapeView
+                style={styles.canvas}
+                fromPathData={matchedStart}
+                toPathData={matchedEnd}
+                animatedProps={animatedProps}
+                color="#6750A4"
+              />
+            )}
+          </View>
+        )
+      )}
     </View>
   );
 }

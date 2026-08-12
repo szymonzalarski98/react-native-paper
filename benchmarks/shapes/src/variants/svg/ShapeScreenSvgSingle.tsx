@@ -25,12 +25,17 @@ import {
 } from '../../shared/metrics/frame';
 import { MountTimer, type MountResult } from '../../shared/metrics/mount';
 import { REAL_SHAPES, REAL_SHAPES_ORDER } from '../../shared/realShapes';
+import { useShapeLegCycle } from '../../shared/useShapeLegCycle';
 
 const SHAPE_SIZE = 48;
 const MORPH_POINT_COUNT = 32;
 const CELL_SIZE = SHAPE_SIZE + 8;
 // Same quantization as `ShapeScreenSvg` — see that file for the rationale.
 const MORPH_QUANTIZE_STEPS = 60;
+const CATALOG_LEG_DURATION_MS = 700;
+// Same catalog order the mount-only `catalogD` above cycles through, reused here so
+// `catalog` + `morph` exercises the exact same 34 shapes as `catalog` + `static` does.
+const CATALOG_LOOP_SHAPES = REAL_SHAPES_ORDER.map((name) => REAL_SHAPES[name]);
 
 const AnimatedPath = Animated.createAnimatedComponent(Path);
 
@@ -45,6 +50,73 @@ type Props = {
   frameRecordingActive?: boolean;
   onFrameDeltas?: (deltasMs: number[], sessionId: number) => void;
 };
+
+/**
+ * One `catalog` + `morph` `<G>`: cycles through all 34 real shapes independently of every other
+ * group (own `useShapeLegCycle`, offset by `index`), same quantized `d`-string rebuild as the
+ * shared `simple↔complex` morph below, just re-sampled from a fresh shape pair each leg.
+ */
+function CatalogMorphGroup({
+  index,
+  translateX,
+  translateY,
+}: {
+  index: number;
+  translateX: number;
+  translateY: number;
+}) {
+  const { fromShape, toShape, progress } = useShapeLegCycle(
+    CATALOG_LOOP_SHAPES,
+    CATALOG_LEG_DURATION_MS,
+    index
+  );
+
+  const fromCubics = useMemo(
+    () =>
+      resampleCubicsForMorph(
+        roundedPolygonCubics(fromShape.vertices, fromShape.cornerRadii, SHAPE_SIZE),
+        MORPH_POINT_COUNT
+      ),
+    [fromShape]
+  );
+  const toCubics = useMemo(
+    () =>
+      alignCubicsForMorph(
+        fromCubics,
+        resampleCubicsForMorph(
+          roundedPolygonCubics(toShape.vertices, toShape.cornerRadii, SHAPE_SIZE),
+          MORPH_POINT_COUNT
+        )
+      ),
+    [fromCubics, toShape]
+  );
+
+  const lastBucket = useSharedValue(-1);
+  const lastD = useSharedValue('');
+  const morphedD = useDerivedValue(() => {
+    'worklet';
+    const bucket = Math.round(progress.value * MORPH_QUANTIZE_STEPS);
+    if (bucket === lastBucket.value) {
+      return lastD.value;
+    }
+    lastBucket.value = bucket;
+    const bucketedProgress = bucket / MORPH_QUANTIZE_STEPS;
+    const lerped: number[] = [];
+    for (let i = 0; i < fromCubics.length; i++) {
+      lerped.push(fromCubics[i] + (toCubics[i] - fromCubics[i]) * bucketedProgress);
+    }
+    lastD.value = cubicsToSvgPath(lerped);
+    return lastD.value;
+  }, [fromCubics, toCubics]);
+
+  const animatedProps = useAnimatedProps(() => ({ d: morphedD.value }));
+
+  return (
+    <G translateX={translateX} translateY={translateY}>
+      <AnimatedPath animatedProps={animatedProps} fill="#6750A4" />
+    </G>
+  );
+}
 
 /**
  * Fairness variant of `ShapeScreenSvg`: one `<Svg>` holding all `count` shapes (each in its own
@@ -134,9 +206,11 @@ export function ShapeScreenSvgSingle({
 
   const progress = useSharedValue(0);
   useEffect(() => {
-    if (mode !== 'morph') return;
+    // `catalog` + `morph` is driven per-group by `CatalogMorphGroup` below, not this shared
+    // simple↔complex loop.
+    if (mode !== 'morph' || scenario === 'catalog') return;
     progress.value = withRepeat(withTiming(1, { duration: 900 }), -1, true);
-  }, [mode, progress]);
+  }, [mode, scenario, progress]);
 
   const lastBucket = useSharedValue(-1);
   const lastD = useSharedValue('');
@@ -186,12 +260,17 @@ export function ShapeScreenSvgSingle({
         {Array.from({ length: count }).map((_, i) => {
           const col = i % cols;
           const row = Math.floor(i / cols);
-          return (
-            <G
+          const translateX = col * CELL_SIZE + 4;
+          const translateY = row * CELL_SIZE + 4;
+          return scenario === 'catalog' && mode === 'morph' ? (
+            <CatalogMorphGroup
               key={i}
-              translateX={col * CELL_SIZE + 4}
-              translateY={row * CELL_SIZE + 4}
-            >
+              index={i}
+              translateX={translateX}
+              translateY={translateY}
+            />
+          ) : (
+            <G key={i} translateX={translateX} translateY={translateY}>
               {mode === 'static' ? (
                 <Path
                   d={catalogD ? catalogD[i] : staticD}

@@ -1,4 +1,8 @@
-# Shapes benchmark results
+# Shapes benchmark results — **baseline (pre morph-sync fix)**
+
+> **This is a frozen baseline snapshot.** Authoritative data: `results.json` in this folder (216
+> Release records, `note: "pre-morph-sync-fix"`). See `README.md` for how it was captured and what
+> still needs measuring (`catalog` scenario). Current/post-fix numbers live in `../results.json`.
 
 Supports the [#4984](https://github.com/callstack/react-native-paper/issues/4984) (MD3 Expressive
 shapes) decision on which native renderer to build on: `@shopify/react-native-skia` vs.

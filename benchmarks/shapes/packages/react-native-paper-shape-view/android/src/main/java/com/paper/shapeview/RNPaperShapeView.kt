@@ -6,6 +6,8 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Path
 import android.graphics.Paint
+import android.os.SystemClock
+import android.util.Log
 import android.view.View
 import androidx.collection.LruCache
 
@@ -48,6 +50,12 @@ class RNPaperShapeView(context: Context) : View(context) {
 
   private var progress: Float = 0f
   private val morphScratch = Path()
+
+  // Android-only: Fabric setters store props synchronously but [commitV2Update] runs in `post{}`.
+  // Reanimated's `setProgress` can arrive in that gap — hold the last good frame until built.
+  // Full write-up: benchmarks/shapes/docs/android-morph-pending-pair-sync.md
+  private var rejectHighProgress: Boolean = false
+  private var awaitingShapeCommit: Boolean = false
 
   // Dirty-tracking so onDraw skips the re-lerp when neither the endpoints nor progress changed
   // since the last draw (e.g. a redraw triggered by something unrelated, like a color change).
@@ -97,6 +105,35 @@ class RNPaperShapeView(context: Context) : View(context) {
    * write (e.g. the animator ticking with the same rounded value) doesn't force a re-lerp.
    */
   fun setProgress(value: Float) {
+    if (animator == null) {
+      val pending = isPendingSync()
+      if (GLITCH_LOG) {
+        if (pending) {
+          Log.d(
+            TAG,
+            "PROGRESS_WHILE_PENDING view=${System.identityHashCode(this)} " +
+              "progress=$progress->$value props=$shapeId->$morphToShapeId " +
+              "built=$lastMorphFromKey->$lastMorphToKey t=${SystemClock.uptimeMillis()}"
+          )
+        } else if (value < progress - 0.01f) {
+          Log.d(
+            TAG,
+            "REGRESSED view=${System.identityHashCode(this)} progress=$progress->$value " +
+              "built=$lastMorphFromKey->$lastMorphToKey t=${SystemClock.uptimeMillis()}"
+          )
+        }
+      }
+      if (value < progress - 0.5f) {
+        awaitingShapeCommit = true
+      }
+      if (rejectHighProgress && value > 0.5f) return
+      if (value <= 0.1f) rejectHighProgress = false
+      if (awaitingShapeCommit || pending) {
+        if (value == progress) return
+        progress = value
+        return
+      }
+    }
     if (value == progress) return
     progress = value
     invalidate()
@@ -137,6 +174,7 @@ class RNPaperShapeView(context: Context) : View(context) {
     updateScheduled = true
     post {
       updateScheduled = false
+      if (isPendingSync()) invalidate()
       commitV2Update()
     }
   }
@@ -186,42 +224,71 @@ class RNPaperShapeView(context: Context) : View(context) {
     scheduleV2Update()
   }
 
+  /** Stored v2 prop keys vs the pair [commitV2Update] last finished building. */
+  private fun isPendingSync(): Boolean {
+    if (animator != null) return false
+    if (lastMorphFromKey == null) return false
+    val radii = cornerRadii ?: FloatArray(0)
+    val toVerts = morphToVertices ?: FloatArray(0)
+    val hasMorph = (morphToVertices?.isNotEmpty() == true) || (morphToShapeId?.isNotEmpty() == true)
+    if (!hasMorph || shapeSize <= 0f) return false
+    val pendingFrom = shapeId ?: vertices?.let { fallbackKey(it, radii, shapeSize) } ?: return false
+    val pendingTo = morphToShapeId ?: if (toVerts.isNotEmpty()) {
+      fallbackKey(toVerts, morphToCornerRadii ?: FloatArray(0), shapeSize)
+    } else {
+      return false
+    }
+    return pendingFrom != lastMorphFromKey || pendingTo != lastMorphToKey
+  }
+
   /** Runs once per commit, once the posted Runnable from `scheduleV2Update()` fires — see the note above. */
   private fun commitV2Update() {
-    val verts = vertices ?: return
-    // Guards the degenerate (not-yet-arrived) `shapeSize` case the same way whichever setter
-    // happens to run first within a commit would otherwise hit.
     if (shapeSize <= 0f) return
     val radii = cornerRadii ?: FloatArray(0)
     val size = shapeSize
     val hasMorph = (morphToVertices?.isNotEmpty() == true) || (morphToShapeId?.isNotEmpty() == true)
 
     if (hasMorph) {
+      val verts = vertices
       val toVerts = morphToVertices ?: FloatArray(0)
       val toRadii = morphToCornerRadii ?: FloatArray(0)
-      val fromKey = shapeId ?: fallbackKey(verts, radii, size)
-      val toKey = morphToShapeId ?: fallbackKey(toVerts, toRadii, size)
+      val fromKey = shapeId ?: verts?.takeIf { it.isNotEmpty() }?.let { fallbackKey(it, radii, size) } ?: return
+      val toKey = morphToShapeId ?: if (toVerts.isNotEmpty()) fallbackKey(toVerts, toRadii, size) else return
       val isNewPair = fromKey != lastMorphFromKey || toKey != lastMorphToKey
-      lastMorphFromKey = fromKey
-      lastMorphToKey = toKey
+      if (isNewPair && GLITCH_LOG) {
+        Log.d(
+          TAG,
+          "NEW_PAIR view=${System.identityHashCode(this)} from=$fromKey to=$toKey " +
+            "progress=$progress t=${SystemClock.uptimeMillis()}"
+        )
+      }
 
-      // Equalize both endpoints' exact geometry to the same cubic count via de Casteljau
-      // subdivision (curve-preserving — unlike the old arc-length resample into straight
-      // segments) rather than approximating either shape, so a morph's endpoints stay pixel-
-      // identical to that shape's own static render.
-      val fromExact = exactCubicsFor(fromKey, verts, radii, size)
-      val toExact = exactCubicsFor(toKey, toVerts, toRadii, size)
+      val fromExact = cachedExactCubics(fromKey)
+        ?: verts?.takeIf { it.isNotEmpty() }?.let { exactCubicsFor(fromKey, it, radii, size) }
+        ?: return
+      val toExact = cachedExactCubics(toKey)
+        ?: toVerts.takeIf { it.isNotEmpty() }?.let { exactCubicsFor(toKey, it, toRadii, size) }
+        ?: return
       val targetCount = maxOf(fromExact.size, toExact.size) / 8
       val fromEq = NativeShapeGeometry.equalizeCubicsDeCasteljau(fromExact, targetCount)
       val toEq = NativeShapeGeometry.equalizeCubicsDeCasteljau(toExact, targetCount)
 
       v2FromCubics = fromEq
-      // Each endpoint's cubics start at its own vertex 0/winding, which is arbitrary and
-      // independent of the other endpoint's — realign `to`'s point correspondence to `from` here
-      // (not cached: it's O(n^2) but only runs once per props commit, not per frame) or the lerp
-      // below pairs up points across the shape and the whole outline visibly flips through itself
-      // instead of morphing flat. See `ShapeGeometry.cpp`'s `alignForMorph`.
       v2ToCubics = NativeShapeGeometry.alignForMorph(fromEq, toEq)
+
+      // Keys only after cubics exist — updating earlier made `isPendingSync()` false while
+      // `onDraw` still lerped stale endpoints (the Android-only half of the Reanimated race).
+      lastMorphFromKey = fromKey
+      lastMorphToKey = toKey
+      awaitingShapeCommit = false
+
+      if (isNewPair && GLITCH_LOG) {
+        Log.d(
+          TAG,
+          "PAIR_BUILT view=${System.identityHashCode(this)} from=$fromKey to=$toKey " +
+            "progress=$progress t=${SystemClock.uptimeMillis()}"
+        )
+      }
 
       animator?.cancel()
       if (morphDurationMs > 0) {
@@ -240,14 +307,8 @@ class RNPaperShapeView(context: Context) : View(context) {
       } else {
         animator = null
         if (isNewPair) {
-          // Fabric's shape/morphTo prop commit (this) and Reanimated's UI-thread `progress`
-          // write are two independent dispatches to this thread with no ordering guarantee
-          // between them — without this, a `progress` left over at ~1 from the just-finished
-          // pair can combine with the freshly-built pair here and render `lerp(newFrom, newTo,
-          // staleProgress)` (jumping straight to newTo) for one frame, before the real
-          // `progress = 0` write for the new pair lands a moment later. Forcing it here makes
-          // the new pair always start at its own `from`, regardless of write order.
           progress = 0f
+          rejectHighProgress = true
         }
         invalidate()
       }
@@ -256,15 +317,11 @@ class RNPaperShapeView(context: Context) : View(context) {
       animator = null
       v2FromCubics = null
       v2ToCubics = null
-      // `shapeId` already encodes everything the geometry depends on (shape identity + size), so a
-      // hit here means an identical path was built by an earlier instance and the corner-rounding
-      // can be skipped entirely. Building first and caching second — as this used to do — meant
-      // `count` identical shapes each ran the full C++ build and the cache only ever saved the
-      // `Path` construction, which is the cheap half. That was the single largest cost in
-      // `custom-v2`'s count-100 mount time (see results/RESULTS.md).
+      val verts = vertices
       staticPath = pathForShapeId(shapeId) ?: run {
-        val key = shapeId ?: fallbackKey(verts, radii, size)
-        val cubics = NativeShapeGeometry.buildRoundedPolygon(evenVx(verts), evenVy(verts), radii, size)
+        val v = verts?.takeIf { it.isNotEmpty() } ?: return
+        val key = shapeId ?: fallbackKey(v, radii, size)
+        val cubics = NativeShapeGeometry.buildRoundedPolygon(evenVx(v), evenVy(v), radii, size)
         getOrBuildPath(key, cubics)
       }
       invalidate()
@@ -273,12 +330,14 @@ class RNPaperShapeView(context: Context) : View(context) {
 
   override fun onDraw(canvas: Canvas) {
     super.onDraw(canvas)
+    val pending = awaitingShapeCommit || isPendingSync()
+    val drawProgress = if (pending) 1f else progress
     val from = v2FromCubics ?: fromCubics
     val to = v2ToCubics ?: toCubics
     val path = if (from != null && to != null && from.size == to.size) {
-      if (progress != lastDrawnProgress || from !== lastDrawnFrom || to !== lastDrawnTo) {
-        lerpInto(morphScratch, from, to, progress)
-        lastDrawnProgress = progress
+      if (drawProgress != lastDrawnProgress || from !== lastDrawnFrom || to !== lastDrawnTo) {
+        lerpInto(morphScratch, from, to, drawProgress)
+        lastDrawnProgress = drawProgress
         lastDrawnFrom = from
         lastDrawnTo = to
       }
@@ -299,6 +358,9 @@ class RNPaperShapeView(context: Context) : View(context) {
   }
 
   companion object {
+    private const val TAG = "ShapeGlitch"
+    /** Set true temporarily to log race diagnostics — see android-morph-pending-pair-sync.md */
+    private const val GLITCH_LOG = false
     private const val DEFAULT_COLOR = 0xFF6750A4.toInt()
 
     // Shared across all instances: draws are serialized on one thread (the UI thread owns
@@ -360,6 +422,9 @@ class RNPaperShapeView(context: Context) : View(context) {
       if (shapeId.isNullOrEmpty()) return null
       return pathCache.get(shapeId)?.path
     }
+
+    /** Cache hit for exact cubics by [shapeId] — no vertex arrays required. */
+    private fun cachedExactCubics(key: String): FloatArray? = pathCache.get(key)?.cubics
 
     /** Exact (un-resampled) cubics for `key`, reusing [pathCache]'s cached descriptor when a morph
      *  endpoint has already been built as a static shape (or vice versa) — one cache for both,

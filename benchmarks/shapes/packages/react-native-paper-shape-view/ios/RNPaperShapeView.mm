@@ -216,6 +216,9 @@ NSString *KeyForShapeIdOrVertices(std::string const &shapeId, std::vector<Float>
 
 }  // namespace
 
+// Set to 1 temporarily to log Phase-1 diagnostics in Xcode (Release too).
+static const int SHAPE_GLITCH_LOG = 0;
+
 @interface RNPaperShapeView () <RCTRNPaperShapeViewViewProtocol>
 @end
 
@@ -231,6 +234,11 @@ NSString *KeyForShapeIdOrVertices(std::string const &shapeId, std::vector<Float>
   // from/to CGPaths for the native-driven `CABasicAnimation` (`morphDurationMs > 0`).
   std::vector<float> _v2FromCubics;
   std::vector<float> _v2ToCubics;
+  // Externally-driven morph: detect new pairs + drop stale high progress after leg change.
+  // See benchmarks/shapes/docs/ios-morph-glitch-investigation.md (Phase 1).
+  std::string _lastMorphFromKey;
+  std::string _lastMorphToKey;
+  bool _rejectHighProgress;
 }
 
 + (ComponentDescriptorProvider)componentDescriptorProvider {
@@ -245,6 +253,8 @@ NSString *KeyForShapeIdOrVertices(std::string const &shapeId, std::vector<Float>
     _shapeLayer = [CAShapeLayer layer];
     _shapeLayer.fillColor = [UIColor colorWithRed:0.404 green:0.314 blue:0.643 alpha:1.0].CGColor;
     [self.layer addSublayer:_shapeLayer];
+
+    _rejectHighProgress = false;
   }
   return self;
 }
@@ -304,6 +314,9 @@ NSString *KeyForShapeIdOrVertices(std::string const &shapeId, std::vector<Float>
                                                  newViewProps.cornerRadii, size);
     NSString *toKey = KeyForShapeIdOrVertices(newViewProps.morphToShapeId, newViewProps.morphToVertices,
                                                newViewProps.morphToCornerRadii, size);
+    std::string fromKeyStr = fromKey.UTF8String ?: "";
+    std::string toKeyStr = toKey.UTF8String ?: "";
+    BOOL isNewPair = fromKeyStr != _lastMorphFromKey || toKeyStr != _lastMorphToKey;
     auto fromPoints = PointsFromFlat(newViewProps.vertices);
     auto fromRadii = DoublesFromFlat(newViewProps.cornerRadii);
     auto toPoints = PointsFromFlat(newViewProps.morphToVertices);
@@ -326,6 +339,15 @@ NSString *KeyForShapeIdOrVertices(std::string const &shapeId, std::vector<Float>
     // interpolation below pairs up points across the shape and the outline visibly flips through
     // itself instead of morphing flat. See `ShapeGeometry.cpp`'s `alignForMorph`.
     _v2ToCubics = papershapeview::alignForMorph(_v2FromCubics, toEq);
+    _lastMorphFromKey = fromKeyStr;
+    _lastMorphToKey = toKeyStr;
+    if (isNewPair && newViewProps.morphDurationMs == 0) {
+      _rejectHighProgress = YES;
+      if (SHAPE_GLITCH_LOG) {
+        NSLog(@"ShapeGlitch NEW_PAIR view=%p from=%@ to=%@ progress=%f",
+              self, fromKey, toKey, newViewProps.progress);
+      }
+    }
 
     if (newViewProps.morphDurationMs > 0) {
       // Native-driven: the two endpoints are resampled to an identical segment count, so they
@@ -369,6 +391,16 @@ NSString *KeyForShapeIdOrVertices(std::string const &shapeId, std::vector<Float>
 
   if (newViewProps.morphDurationMs == 0 && hasV2Endpoints &&
       newViewProps.progress != oldViewProps.progress) {
+    if (_rejectHighProgress && newViewProps.progress > 0.5f) {
+      if (SHAPE_GLITCH_LOG) {
+        NSLog(@"ShapeGlitch REJECT_HIGH view=%p progress=%f (keeping fromPath)",
+              self, newViewProps.progress);
+      }
+      return;
+    }
+    if (newViewProps.progress <= 0.1f) {
+      _rejectHighProgress = NO;
+    }
     std::vector<Float> fromCubics(_v2FromCubics.begin(), _v2FromCubics.end());
     std::vector<Float> toCubics(_v2ToCubics.begin(), _v2ToCubics.end());
     CGPathRef interpolated = [self lerpCubicsFrom:fromCubics to:toCubics progress:newViewProps.progress];

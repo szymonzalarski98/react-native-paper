@@ -20,9 +20,15 @@ import {
 import { useNativeFrameRecorder } from '../../shared/metrics/frame';
 import { REAL_SHAPES, REAL_SHAPES_ORDER } from '../../shared/realShapes';
 import { MountTimer, type MountResult } from '../../shared/metrics/mount';
+import { useShapeLegCycle } from '../../shared/useShapeLegCycle';
 
 const SHAPE_SIZE = 48;
 const MORPH_POINT_COUNT = 32;
+const CATALOG_LEG_DURATION_MS = 700;
+// Same catalog order the mount-only `catalogPaths` above cycles through, reused here so
+// `catalog` + `morph` exercises the exact same 34 shapes (and cache-eviction pressure) as
+// `catalog` + `static` does.
+const CATALOG_LOOP_SHAPES = REAL_SHAPES_ORDER.map((name) => REAL_SHAPES[name]);
 
 function buildPath(cubics: readonly number[]): SkPath {
   const path = Skia.Path.Make();
@@ -52,6 +58,65 @@ type Props = {
   frameRecordingActive?: boolean;
   onFrameDeltas?: (deltasMs: number[], sessionId: number) => void;
 };
+
+/**
+ * One `catalog` + `morph` grid cell: cycles through all 34 real shapes independently of every
+ * other cell (own `useShapeLegCycle`, offset by `index` so cells show different shapes at any
+ * instant, same offset convention `catalogPaths` above uses for `static`). Needs to be its own
+ * component, not inline in a `.map`, so each cell gets its own hook instance — one shared
+ * `progress`/`legIndex` for all `count` cells would defeat the point of stressing per-shape
+ * geometry/cache churn at scale.
+ */
+function CatalogMorphCell({
+  index,
+  onLayout,
+}: {
+  index: number;
+  onLayout: () => void;
+}) {
+  const { fromShape, toShape, progress } = useShapeLegCycle(
+    CATALOG_LOOP_SHAPES,
+    CATALOG_LEG_DURATION_MS,
+    index
+  );
+
+  const fromCubics = useMemo(
+    () =>
+      resampleCubicsForMorph(
+        roundedPolygonCubics(fromShape.vertices, fromShape.cornerRadii, SHAPE_SIZE),
+        MORPH_POINT_COUNT
+      ),
+    [fromShape]
+  );
+  // Realigned to `fromCubics`'s point correspondence — see `alignCubicsForMorph`'s doc comment;
+  // two independently-authored catalog shapes have no reason to agree on vertex-0/winding.
+  const toCubics = useMemo(
+    () =>
+      alignCubicsForMorph(
+        fromCubics,
+        resampleCubicsForMorph(
+          roundedPolygonCubics(toShape.vertices, toShape.cornerRadii, SHAPE_SIZE),
+          MORPH_POINT_COUNT
+        )
+      ),
+    [fromCubics, toShape]
+  );
+  const matchedStart = useMemo(() => buildPath(fromCubics), [fromCubics]);
+  const matchedEnd = useMemo(() => buildPath(toCubics), [toCubics]);
+
+  const morphedPath = useDerivedValue(() => {
+    'worklet';
+    return matchedEnd.interpolate(matchedStart, progress.value) ?? matchedEnd;
+  }, [matchedStart, matchedEnd]);
+
+  return (
+    <View style={styles.cell} onLayout={onLayout}>
+      <Canvas style={styles.canvas}>
+        <Path path={morphedPath} color="#6750A4" />
+      </Canvas>
+    </View>
+  );
+}
 
 export function ShapeScreenSkia({
   scenario,
@@ -139,9 +204,11 @@ export function ShapeScreenSkia({
 
   const progress = useSharedValue(0);
   useEffect(() => {
-    if (mode !== 'morph') return;
+    // `catalog` + `morph` is driven per-cell by `CatalogMorphCell` below, not this shared
+    // simple↔complex loop.
+    if (mode !== 'morph' || scenario === 'catalog') return;
     progress.value = withRepeat(withTiming(1, { duration: 900 }), -1, true);
-  }, [mode, progress]);
+  }, [mode, scenario, progress]);
 
   const morphedPath = useDerivedValue(() => {
     'worklet';
@@ -155,24 +222,32 @@ export function ShapeScreenSkia({
 
   return (
     <View style={styles.grid}>
-      {Array.from({ length: count }).map((_, i) => (
-        <View
-          key={i}
-          style={styles.cell}
-          onLayout={timerRef.current!.onShapeLayout}
-        >
-          <Canvas style={styles.canvas}>
-            {mode === 'static' ? (
-              <Path
-                path={catalogPaths ? catalogPaths[i] : staticPath!}
-                color="#6750A4"
-              />
-            ) : (
-              <Path path={morphedPath} color="#6750A4" />
-            )}
-          </Canvas>
-        </View>
-      ))}
+      {Array.from({ length: count }).map((_, i) =>
+        scenario === 'catalog' && mode === 'morph' ? (
+          <CatalogMorphCell
+            key={i}
+            index={i}
+            onLayout={timerRef.current!.onShapeLayout}
+          />
+        ) : (
+          <View
+            key={i}
+            style={styles.cell}
+            onLayout={timerRef.current!.onShapeLayout}
+          >
+            <Canvas style={styles.canvas}>
+              {mode === 'static' ? (
+                <Path
+                  path={catalogPaths ? catalogPaths[i] : staticPath!}
+                  color="#6750A4"
+                />
+              ) : (
+                <Path path={morphedPath} color="#6750A4" />
+              )}
+            </Canvas>
+          </View>
+        )
+      )}
     </View>
   );
 }

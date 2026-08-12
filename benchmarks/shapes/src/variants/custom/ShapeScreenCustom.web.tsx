@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 
 import {
@@ -16,7 +16,11 @@ import { REAL_SHAPES, REAL_SHAPES_ORDER } from '../../shared/realShapes';
 const SHAPE_SIZE = 48;
 const MORPH_POINT_COUNT = 32;
 const MORPH_DURATION_MS = 900;
+const CATALOG_LEG_DURATION_MS = 700;
 const FILL_COLOR = '#6750A4';
+// Same catalog order the mount-only `catalogCubics` below cycles through, reused here so
+// `catalog` + `morph` exercises the exact same 34 shapes as `catalog` + `static` does.
+const CATALOG_LOOP_SHAPES = REAL_SHAPES_ORDER.map((name) => REAL_SHAPES[name]);
 
 /**
  * Web fallback for the "custom" variant. A native Fabric component has no react-native-web
@@ -129,6 +133,73 @@ function MorphingShapeCanvas({
   );
 }
 
+/**
+ * One `catalog` + `morph` grid cell: cycles through all 34 real shapes independently of every
+ * other cell (own `legIndex`, offset by `index`), one-directional per leg (not the shared
+ * triangle-wave `MorphingShapeCanvas` uses for the fixed `simple↔complex` pair) — each leg
+ * finishing advances to the next shape instead of reversing back to the previous one.
+ */
+function CatalogMorphCanvas({
+  index,
+  onLayout,
+}: {
+  index: number;
+  onLayout?: () => void;
+}) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [legIndex, setLegIndex] = useState(
+    () => index % CATALOG_LOOP_SHAPES.length
+  );
+  const toIndex = (legIndex + 1) % CATALOG_LOOP_SHAPES.length;
+
+  const fromCubics = useMemo(() => {
+    const shape = CATALOG_LOOP_SHAPES[legIndex];
+    return resampleCubicsForMorph(
+      roundedPolygonCubics(shape.vertices, shape.cornerRadii, SHAPE_SIZE),
+      MORPH_POINT_COUNT
+    );
+  }, [legIndex]);
+  const toCubics = useMemo(() => {
+    const shape = CATALOG_LOOP_SHAPES[toIndex];
+    return alignCubicsForMorph(
+      fromCubics,
+      resampleCubicsForMorph(
+        roundedPolygonCubics(shape.vertices, shape.cornerRadii, SHAPE_SIZE),
+        MORPH_POINT_COUNT
+      )
+    );
+  }, [fromCubics, toIndex]);
+
+  useEffect(() => {
+    let rafId: number;
+    let startTs: number | null = null;
+    const tick = (ts: number) => {
+      if (startTs === null) startTs = ts;
+      const t = Math.min((ts - startTs) / CATALOG_LEG_DURATION_MS, 1);
+      const ctx = canvasRef.current?.getContext('2d');
+      if (ctx) drawCubics(ctx, lerpCubics(fromCubics, toCubics, t));
+      if (t >= 1) {
+        setLegIndex(toIndex);
+        return; // effect re-runs for the next leg once `legIndex` advances above
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [fromCubics, toCubics, toIndex]);
+
+  return (
+    <View style={styles.cell} onLayout={onLayout}>
+      <canvas
+        ref={canvasRef}
+        width={SHAPE_SIZE}
+        height={SHAPE_SIZE}
+        style={webCanvasStyle}
+      />
+    </View>
+  );
+}
+
 type Props = {
   scenario: ShapeScenarioName;
   count: ShapeCount;
@@ -218,7 +289,13 @@ export function ShapeScreenCustom({
   return (
     <View style={styles.grid}>
       {Array.from({ length: count }).map((_, i) =>
-        mode === 'static' ? (
+        scenario === 'catalog' && mode === 'morph' ? (
+          <CatalogMorphCanvas
+            key={i}
+            index={i}
+            onLayout={timerRef.current!.onShapeLayout}
+          />
+        ) : mode === 'static' ? (
           <ShapeCanvas
             key={i}
             cubics={catalogCubics ? catalogCubics[i] : staticCubics!}
