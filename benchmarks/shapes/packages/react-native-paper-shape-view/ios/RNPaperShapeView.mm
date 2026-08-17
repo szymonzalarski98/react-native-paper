@@ -160,6 +160,10 @@ static NSData *CacheKeyForCubics(std::vector<Float> const &cubics) {
   if (cached != nil) {
     return (NSData *)cached;
   }
+  // ShapeId-only payloads (static slimming) must never build from empty/stale shadow-node arrays.
+  if (vertices.empty()) {
+    return nil;
+  }
   auto cubics = papershapeview::buildRoundedPolygon(vertices, radii, size);
   NSData *data = [NSData dataWithBytes:cubics.data() length:cubics.size() * sizeof(float)];
   [_cache setObject:data forKey:fullKey];
@@ -188,6 +192,9 @@ std::vector<double> DoublesFromFlat(std::vector<Float> const &flat) {
 }
 
 std::vector<float> FloatVectorFromData(NSData *data) {
+  if (data == nil) {
+    return {};
+  }
   size_t count = data.length / sizeof(float);
   std::vector<float> out(count);
   if (count > 0) {
@@ -215,9 +222,6 @@ NSString *KeyForShapeIdOrVertices(std::string const &shapeId, std::vector<Float>
 }
 
 }  // namespace
-
-// Set to 1 temporarily to log Phase-1 diagnostics in Xcode (Release too).
-static const int SHAPE_GLITCH_LOG = 0;
 
 @interface RNPaperShapeView () <RCTRNPaperShapeViewViewProtocol>
 @end
@@ -330,6 +334,9 @@ static const int SHAPE_GLITCH_LOG = 0;
         [[RNPaperShapePathCache shared] exactCubicsForKey:fromKey vertices:fromPoints radii:fromRadii size:size]);
     auto toExact = FloatVectorFromData(
         [[RNPaperShapePathCache shared] exactCubicsForKey:toKey vertices:toPoints radii:toRadii size:size]);
+    if (fromExact.size() < 8 || toExact.size() < 8) {
+      return;
+    }
     int targetCount = (int)(std::max(fromExact.size(), toExact.size()) / 8);
     _v2FromCubics = papershapeview::equalizeCubicsDeCasteljau(fromExact, targetCount);
     auto toEq = papershapeview::equalizeCubicsDeCasteljau(toExact, targetCount);
@@ -343,10 +350,6 @@ static const int SHAPE_GLITCH_LOG = 0;
     _lastMorphToKey = toKeyStr;
     if (isNewPair && newViewProps.morphDurationMs == 0) {
       _rejectHighProgress = YES;
-      if (SHAPE_GLITCH_LOG) {
-        NSLog(@"ShapeGlitch NEW_PAIR view=%p from=%@ to=%@ progress=%f",
-              self, fromKey, toKey, newViewProps.progress);
-      }
     }
 
     if (newViewProps.morphDurationMs > 0) {
@@ -392,20 +395,19 @@ static const int SHAPE_GLITCH_LOG = 0;
   if (newViewProps.morphDurationMs == 0 && hasV2Endpoints &&
       newViewProps.progress != oldViewProps.progress) {
     if (_rejectHighProgress && newViewProps.progress > 0.5f) {
-      if (SHAPE_GLITCH_LOG) {
-        NSLog(@"ShapeGlitch REJECT_HIGH view=%p progress=%f (keeping fromPath)",
-              self, newViewProps.progress);
+      // Keep the previous path until the new endpoint pair has been fully committed and progress
+      // has dropped back near 0; this prevents a one-frame flash of the old shape interpolated
+      // with stale high progress.
+    } else {
+      if (newViewProps.progress <= 0.1f) {
+        _rejectHighProgress = NO;
       }
-      return;
+      std::vector<Float> fromCubics(_v2FromCubics.begin(), _v2FromCubics.end());
+      std::vector<Float> toCubics(_v2ToCubics.begin(), _v2ToCubics.end());
+      CGPathRef interpolated = [self lerpCubicsFrom:fromCubics to:toCubics progress:newViewProps.progress];
+      _shapeLayer.path = interpolated;
+      CGPathRelease(interpolated);
     }
-    if (newViewProps.progress <= 0.1f) {
-      _rejectHighProgress = NO;
-    }
-    std::vector<Float> fromCubics(_v2FromCubics.begin(), _v2FromCubics.end());
-    std::vector<Float> toCubics(_v2ToCubics.begin(), _v2ToCubics.end());
-    CGPathRef interpolated = [self lerpCubicsFrom:fromCubics to:toCubics progress:newViewProps.progress];
-    _shapeLayer.path = interpolated;
-    CGPathRelease(interpolated);
   }
 
   // Static v2 shape (no morph endpoint set): build/lookup straight from vertices/cornerRadii.
@@ -414,21 +416,25 @@ static const int SHAPE_GLITCH_LOG = 0;
       newViewProps.shapeSize != oldViewProps.shapeSize ||
       newViewProps.shapeId != oldViewProps.shapeId;
 
-  if (!hasV2Morph && !newViewProps.vertices.empty() && staticChanged) {
-    // Try the `shapeId`-keyed cache before doing any geometry work: on a hit an earlier instance
-    // already built this exact path, so `buildRoundedPolygon` can be skipped entirely. Building
-    // first and caching second — as this used to do — meant `count` identical shapes each ran the
-    // full C++ build and the cache only saved `CGPath` construction, the cheap half. That was the
-    // single largest cost in `custom-v2`'s count-100 mount time (see results/RESULTS.md).
+  if (!hasV2Morph && staticChanged) {
     NSString *shapeId = newViewProps.shapeId.empty()
         ? nil
         : [NSString stringWithUTF8String:newViewProps.shapeId.c_str()];
-    CGPathRef cached = shapeId == nil
-        ? NULL
-        : [[RNPaperShapePathCache shared] cachedPathForShapeId:shapeId];
-    if (cached != NULL) {
-      _shapeLayer.path = cached;
-    } else {
+
+    if (shapeId != nil) {
+      CGPathRef cached = [[RNPaperShapePathCache shared] cachedPathForShapeId:shapeId];
+      if (cached != NULL) {
+        _shapeLayer.path = cached;
+      } else if (!newViewProps.vertices.empty()) {
+        NSString *key = KeyForShapeIdOrVertices(newViewProps.shapeId, newViewProps.vertices,
+                                                 newViewProps.cornerRadii, size);
+        auto points = PointsFromFlat(newViewProps.vertices);
+        auto radii = DoublesFromFlat(newViewProps.cornerRadii);
+        auto cubicsDouble = papershapeview::buildRoundedPolygon(points, radii, size);
+        std::vector<Float> cubics(cubicsDouble.begin(), cubicsDouble.end());
+        _shapeLayer.path = [[RNPaperShapePathCache shared] pathForKey:key cubics:cubics];
+      }
+    } else if (!newViewProps.vertices.empty()) {
       NSString *key = KeyForShapeIdOrVertices(newViewProps.shapeId, newViewProps.vertices,
                                                newViewProps.cornerRadii, size);
       auto points = PointsFromFlat(newViewProps.vertices);

@@ -1,4 +1,4 @@
-export { ShapeView, PROGRESS_VIA_REACT_STATE } from './ShapeView';
+export { ShapeView } from './ShapeView';
 export type { Shape, ShapeViewProps } from './ShapeView';
 
 // Raw Fabric component. `ShapeView` above is the API to use; this is exported for the benchmark's

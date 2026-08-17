@@ -6,10 +6,9 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Path
 import android.graphics.Paint
-import android.os.SystemClock
-import android.util.Log
 import android.view.View
 import androidx.collection.LruCache
+import com.facebook.react.bridge.ReadableArray
 
 /**
  * Renders a closed cubic-Bezier ring using the platform's own vector-drawing stack
@@ -67,10 +66,14 @@ class RNPaperShapeView(context: Context) : View(context) {
   // is deferred to [recomputeV2] once enough of these have arrived, rather than being computed
   // eagerly in each individual setter.
   private var shapeId: String? = null
+  private var verticesRaw: ReadableArray? = null
+  private var cornerRadiiRaw: ReadableArray? = null
   private var vertices: FloatArray? = null
   private var cornerRadii: FloatArray? = null
   private var shapeSize: Float = 0f
   private var morphToShapeId: String? = null
+  private var morphToVerticesRaw: ReadableArray? = null
+  private var morphToCornerRadiiRaw: ReadableArray? = null
   private var morphToVertices: FloatArray? = null
   private var morphToCornerRadii: FloatArray? = null
   private var morphPointCount: Int = 32
@@ -107,22 +110,6 @@ class RNPaperShapeView(context: Context) : View(context) {
   fun setProgress(value: Float) {
     if (animator == null) {
       val pending = isPendingSync()
-      if (GLITCH_LOG) {
-        if (pending) {
-          Log.d(
-            TAG,
-            "PROGRESS_WHILE_PENDING view=${System.identityHashCode(this)} " +
-              "progress=$progress->$value props=$shapeId->$morphToShapeId " +
-              "built=$lastMorphFromKey->$lastMorphToKey t=${SystemClock.uptimeMillis()}"
-          )
-        } else if (value < progress - 0.01f) {
-          Log.d(
-            TAG,
-            "REGRESSED view=${System.identityHashCode(this)} progress=$progress->$value " +
-              "built=$lastMorphFromKey->$lastMorphToKey t=${SystemClock.uptimeMillis()}"
-          )
-        }
-      }
       if (value < progress - 0.5f) {
         awaitingShapeCommit = true
       }
@@ -184,13 +171,15 @@ class RNPaperShapeView(context: Context) : View(context) {
     scheduleV2Update()
   }
 
-  fun setVertices(value: FloatArray?) {
-    vertices = value
+  fun setVertices(value: ReadableArray?) {
+    verticesRaw = value
+    vertices = null
     scheduleV2Update()
   }
 
-  fun setCornerRadii(value: FloatArray?) {
-    cornerRadii = value
+  fun setCornerRadii(value: ReadableArray?) {
+    cornerRadiiRaw = value
+    cornerRadii = null
     scheduleV2Update()
   }
 
@@ -204,13 +193,15 @@ class RNPaperShapeView(context: Context) : View(context) {
     scheduleV2Update()
   }
 
-  fun setMorphToVertices(value: FloatArray?) {
-    morphToVertices = value
+  fun setMorphToVertices(value: ReadableArray?) {
+    morphToVerticesRaw = value
+    morphToVertices = null
     scheduleV2Update()
   }
 
-  fun setMorphToCornerRadii(value: FloatArray?) {
-    morphToCornerRadii = value
+  fun setMorphToCornerRadii(value: ReadableArray?) {
+    morphToCornerRadiiRaw = value
+    morphToCornerRadii = null
     scheduleV2Update()
   }
 
@@ -230,7 +221,9 @@ class RNPaperShapeView(context: Context) : View(context) {
     if (lastMorphFromKey == null) return false
     val radii = cornerRadii ?: FloatArray(0)
     val toVerts = morphToVertices ?: FloatArray(0)
-    val hasMorph = (morphToVertices?.isNotEmpty() == true) || (morphToShapeId?.isNotEmpty() == true)
+    val hasMorph = (morphToVerticesRaw?.size()?.let { it > 0 } == true) ||
+      (morphToVertices?.isNotEmpty() == true) ||
+      (morphToShapeId?.isNotEmpty() == true)
     if (!hasMorph || shapeSize <= 0f) return false
     val pendingFrom = shapeId ?: vertices?.let { fallbackKey(it, radii, shapeSize) } ?: return false
     val pendingTo = morphToShapeId ?: if (toVerts.isNotEmpty()) {
@@ -244,24 +237,37 @@ class RNPaperShapeView(context: Context) : View(context) {
   /** Runs once per commit, once the posted Runnable from `scheduleV2Update()` fires — see the note above. */
   private fun commitV2Update() {
     if (shapeSize <= 0f) return
-    val radii = cornerRadii ?: FloatArray(0)
+    val hasMorph = (morphToVerticesRaw?.size()?.let { it > 0 } == true) ||
+      (morphToVertices?.isNotEmpty() == true) ||
+      (morphToShapeId?.isNotEmpty() == true)
+
+    if (!hasMorph && !shapeId.isNullOrEmpty()) {
+      pathForShapeId(shapeId)?.let { cached ->
+        animator?.cancel()
+        animator = null
+        v2FromCubics = null
+        v2ToCubics = null
+        staticPath = cached
+        clearPendingArrays()
+        invalidate()
+        return
+      }
+    }
+
+    val radii = cornerRadii ?: cornerRadiiRaw?.toFloatArrayCopy() ?: FloatArray(0)
+    cornerRadii = radii
     val size = shapeSize
-    val hasMorph = (morphToVertices?.isNotEmpty() == true) || (morphToShapeId?.isNotEmpty() == true)
 
     if (hasMorph) {
-      val verts = vertices
-      val toVerts = morphToVertices ?: FloatArray(0)
-      val toRadii = morphToCornerRadii ?: FloatArray(0)
+      val verts = vertices ?: verticesRaw?.toFloatArrayCopy()
+      vertices = verts
+      val toVerts = morphToVertices ?: morphToVerticesRaw?.toFloatArrayCopy() ?: FloatArray(0)
+      morphToVertices = toVerts
+      val toRadii = morphToCornerRadii ?: morphToCornerRadiiRaw?.toFloatArrayCopy() ?: FloatArray(0)
+      morphToCornerRadii = toRadii
       val fromKey = shapeId ?: verts?.takeIf { it.isNotEmpty() }?.let { fallbackKey(it, radii, size) } ?: return
       val toKey = morphToShapeId ?: if (toVerts.isNotEmpty()) fallbackKey(toVerts, toRadii, size) else return
       val isNewPair = fromKey != lastMorphFromKey || toKey != lastMorphToKey
-      if (isNewPair && GLITCH_LOG) {
-        Log.d(
-          TAG,
-          "NEW_PAIR view=${System.identityHashCode(this)} from=$fromKey to=$toKey " +
-            "progress=$progress t=${SystemClock.uptimeMillis()}"
-        )
-      }
 
       val fromExact = cachedExactCubics(fromKey)
         ?: verts?.takeIf { it.isNotEmpty() }?.let { exactCubicsFor(fromKey, it, radii, size) }
@@ -281,14 +287,6 @@ class RNPaperShapeView(context: Context) : View(context) {
       lastMorphFromKey = fromKey
       lastMorphToKey = toKey
       awaitingShapeCommit = false
-
-      if (isNewPair && GLITCH_LOG) {
-        Log.d(
-          TAG,
-          "PAIR_BUILT view=${System.identityHashCode(this)} from=$fromKey to=$toKey " +
-            "progress=$progress t=${SystemClock.uptimeMillis()}"
-        )
-      }
 
       animator?.cancel()
       if (morphDurationMs > 0) {
@@ -317,15 +315,24 @@ class RNPaperShapeView(context: Context) : View(context) {
       animator = null
       v2FromCubics = null
       v2ToCubics = null
-      val verts = vertices
+      val verts = vertices ?: verticesRaw?.toFloatArrayCopy()
+      vertices = verts
       staticPath = pathForShapeId(shapeId) ?: run {
         val v = verts?.takeIf { it.isNotEmpty() } ?: return
         val key = shapeId ?: fallbackKey(v, radii, size)
         val cubics = NativeShapeGeometry.buildRoundedPolygon(evenVx(v), evenVy(v), radii, size)
         getOrBuildPath(key, cubics)
       }
+      clearPendingArrays()
       invalidate()
     }
+  }
+
+  private fun clearPendingArrays() {
+    verticesRaw = null
+    cornerRadiiRaw = null
+    morphToVerticesRaw = null
+    morphToCornerRadiiRaw = null
   }
 
   override fun onDraw(canvas: Canvas) {
@@ -358,9 +365,6 @@ class RNPaperShapeView(context: Context) : View(context) {
   }
 
   companion object {
-    private const val TAG = "ShapeGlitch"
-    /** Set true temporarily to log race diagnostics — see android-morph-pending-pair-sync.md */
-    private const val GLITCH_LOG = false
     private const val DEFAULT_COLOR = 0xFF6750A4.toInt()
 
     // Shared across all instances: draws are serialized on one thread (the UI thread owns
@@ -498,3 +502,6 @@ class RNPaperShapeView(context: Context) : View(context) {
     }
   }
 }
+
+private fun ReadableArray.toFloatArrayCopy(): FloatArray =
+  FloatArray(size()) { i -> getDouble(i).toFloat() }

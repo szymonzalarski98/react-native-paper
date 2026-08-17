@@ -9,24 +9,9 @@ import {
   type ViewProps,
 } from 'react-native';
 
-import Animated, {
-  runOnJS,
-  useAnimatedProps,
-  useAnimatedReaction,
-  useSharedValue,
-  type SharedValue,
-} from 'react-native-reanimated';
+import Animated, { useAnimatedProps, type SharedValue } from 'react-native-reanimated';
 
 import NativeShapeView from './RNPaperShapeViewNativeComponent';
-
-/**
- * DEBUG — Krok 4 (test izolujący wyścigu Reanimated vs Fabric):
- * `true`  → `progress` idzie przez React state + zwykły prop Fabric (wolne, bez fast path).
- * `false` → produkcyjna ścieżka `useAnimatedProps` (Reanimated UI-thread).
- *
- * Po teście ustaw z powrotem na `false` albo usuń tę flagę.
- */
-export const PROGRESS_VIA_REACT_STATE = false;
 
 /**
  * A rounded polygon: normalized [0, 1] vertices plus corner rounding. Matches `realShapes.ts`'s
@@ -80,6 +65,29 @@ const flatCache = new WeakMap<Shape, FlatShape>();
 let nextShapeId = 0;
 
 /**
+ * Within one React commit, the first instance of each `shapeId` sends full geometry; siblings
+ * omit `vertices`/`cornerRadii` and native resolves from the path cache. Cleared after the commit
+ * via microtask so remount benchmarks always send geometry once per shapeId again.
+ */
+const slimSeenThisCommit = new Set<string>();
+let slimClearScheduled = false;
+
+function shapeGeometryWarm(shapeId: string): boolean {
+  const warm = slimSeenThisCommit.has(shapeId);
+  if (!warm) {
+    slimSeenThisCommit.add(shapeId);
+  }
+  if (!slimClearScheduled) {
+    slimClearScheduled = true;
+    queueMicrotask(() => {
+      slimSeenThisCommit.clear();
+      slimClearScheduled = false;
+    });
+  }
+  return warm;
+}
+
+/**
  * Flattens a shape into the flat arrays the native props take, and mints its native cache id.
  * Cached by shape identity so both the arrays and the id stay referentially stable across renders —
  * an unstable id would defeat the native path cache, and unstable arrays would push redundant prop
@@ -109,10 +117,8 @@ type NativePropsArgs = {
   morphPointCount?: number;
   color?: ColorValue;
   resolvedSize: number | undefined;
-  /** Reanimated fast-path mapper output — omitted when [progressValue] is set. */
+  /** Reanimated fast-path mapper output. */
   animatedProps?: Record<string, unknown>;
-  /** Krok 4: plain Fabric `progress` from React state (same commit batch as vertices). */
-  progressValue?: number;
 };
 
 /**
@@ -131,7 +137,6 @@ function buildNativeProps(args: NativePropsArgs) {
     color,
     resolvedSize,
     animatedProps,
-    progressValue,
   } = args;
   const from = flatten(shape);
   const to = morphTo ? flatten(morphTo) : undefined;
@@ -151,15 +156,32 @@ function buildNativeProps(args: NativePropsArgs) {
   const shapeId = nativeSize == null ? undefined : `${from.id}@${nativeSize}`;
   if (shapeId == null || nativeSize == null) return null;
 
+  // Prop slimming is static-mount only. Morph (especially progress-driven catalog legs) must
+  // always ship full vertex arrays — omitting them leaves stale shadow-node vectors attached to a
+  // new shapeId (Fabric does not clear unset props), which rebuilds/caches the wrong geometry.
+  const slimStatic = !morphTo && progress == null;
+  const fromWarm = slimStatic && shapeGeometryWarm(shapeId);
+
+  const morphToShapeId = to ? `${to.id}@${nativeSize}` : undefined;
+  const morphToWarm =
+    slimStatic && morphToShapeId != null && shapeGeometryWarm(morphToShapeId);
+
   return {
     shapeId,
     shapeSize: nativeSize,
-    vertices: from.vertices,
-    cornerRadii: from.cornerRadii,
+    ...(!fromWarm ? { vertices: from.vertices, cornerRadii: from.cornerRadii } : {}),
     color,
-    morphToShapeId: to && `${to.id}@${nativeSize}`,
-    morphToVertices: to?.vertices,
-    morphToCornerRadii: to?.cornerRadii,
+    ...(morphToShapeId
+      ? {
+          morphToShapeId,
+          ...(!morphToWarm
+            ? {
+                morphToVertices: to!.vertices,
+                morphToCornerRadii: to!.cornerRadii,
+              }
+            : {}),
+        }
+      : {}),
     // Resampling below an endpoint's own vertex count loses detail (petal tips, star points).
     morphPointCount:
       morphPointCount ??
@@ -167,39 +189,55 @@ function buildNativeProps(args: NativePropsArgs) {
         ? Math.max(32, shape.vertices.length, morphTo.vertices.length)
         : undefined),
     // 0 is native's "externally driven" sentinel — kept out of the public API.
-    morphDurationMs: to ? (progress || progressValue != null ? 0 : morphDuration) : undefined,
-    ...(progressValue != null ? { progress: progressValue } : {}),
-    animatedProps:
-      progress && progressValue == null ? animatedProps : undefined,
+    morphDurationMs: to ? (progress ? 0 : morphDuration) : undefined,
+    animatedProps: progress ? animatedProps : undefined,
   };
-}
-
-/** Mirrors a Reanimated `SharedValue` into React state — Krok 4 isolation test only. */
-function useProgressReactState(driver: SharedValue<number>): number {
-  const [value, setValue] = React.useState(() => driver.value);
-  const setValueJs = React.useCallback((next: number) => {
-    setValue((prev) => (prev === next ? prev : next));
-  }, []);
-  useAnimatedReaction(
-    () => driver.value,
-    (next) => {
-      runOnJS(setValueJs)(next);
-    },
-    [driver, setValueJs]
-  );
-  return value;
 }
 
 type SizedProps = Omit<ShapeViewProps, 'size'> & { size: number };
 
+type SizedPlainProps = SizedProps & { progress?: undefined };
+
 /**
- * The explicit-`size` path — this is the common case (every existing call site in this benchmark
- * package uses it) and must stay exactly as cheap as it was before sizeless support existed: no
- * `useState`/`useRef`/`useCallback` for measuring, since those aren't needed here but would still
- * cost real per-instance setup time at `count: 100` if they lived in one component shared with the
- * sizeless path (measured: ~2.5x slower mount at `count: 100` when they did — see git history).
+ * Static shapes and native-driven morphs — plain `NativeShapeView`, no Reanimated per instance.
+ * Benchmark static @ count 100 was paying `useSharedValue` + `useAnimatedProps` + `AnimatedShapeView`
+ * on every cell even though nothing ever wrote `progress`.
  */
-function SizedShapeViewReanimated(props: SizedProps) {
+function SizedShapeViewPlain(props: SizedPlainProps) {
+  const {
+    shape,
+    size,
+    color,
+    morphTo,
+    morphDuration = 900,
+    morphPointCount,
+    style,
+    ...rest
+  } = props;
+
+  const nativeProps = buildNativeProps({
+    shape,
+    morphTo,
+    morphDuration,
+    morphPointCount,
+    color,
+    resolvedSize: size,
+  });
+  if (!nativeProps) return null;
+
+  return (
+    <NativeShapeView
+      {...rest}
+      style={[{ width: size, height: size }, style]}
+      {...nativeProps}
+    />
+  );
+}
+
+/** Externally driven morph — Reanimated writes `progress` on the UI thread. */
+function SizedShapeViewReanimated(
+  props: SizedProps & { progress: SharedValue<number> }
+) {
   const {
     shape,
     size,
@@ -211,9 +249,7 @@ function SizedShapeViewReanimated(props: SizedProps) {
     style,
     ...rest
   } = props;
-  const local = useSharedValue(0);
-  const driver = progress ?? local;
-  const animatedProps = useAnimatedProps(() => ({ progress: driver.value }));
+  const animatedProps = useAnimatedProps(() => ({ progress: progress.value }));
 
   const nativeProps = buildNativeProps({
     shape,
@@ -236,47 +272,11 @@ function SizedShapeViewReanimated(props: SizedProps) {
   );
 }
 
-/** Krok 4: progress co klatkę przez React commit (wolne — celowo, do diagnostyki wyścigu). */
-function SizedShapeViewReactProgress(props: SizedProps) {
-  const {
-    shape,
-    size,
-    color,
-    morphTo,
-    progress,
-    morphDuration = 900,
-    morphPointCount,
-    style,
-    ...rest
-  } = props;
-  const progressValue = useProgressReactState(progress!);
-
-  const nativeProps = buildNativeProps({
-    shape,
-    morphTo,
-    progress,
-    morphDuration,
-    morphPointCount,
-    color,
-    resolvedSize: size,
-    progressValue,
-  });
-  if (!nativeProps) return null;
-
-  return (
-    <NativeShapeView
-      {...rest}
-      style={[{ width: size, height: size }, style]}
-      {...nativeProps}
-    />
-  );
-}
-
 function SizedShapeView(props: SizedProps) {
-  if (PROGRESS_VIA_REACT_STATE && props.progress) {
-    return <SizedShapeViewReactProgress {...props} />;
+  if (props.progress) {
+    return <SizedShapeViewReanimated {...props} progress={props.progress} />;
   }
-  return <SizedShapeViewReanimated {...props} />;
+  return <SizedShapeViewPlain {...props} progress={undefined} />;
 }
 
 /**
@@ -284,6 +284,54 @@ function SizedShapeView(props: SizedProps) {
  * `RFC-shapes-api.md` §4.3.2. Only reached when `size` is omitted, so its extra measuring hooks
  * never run for the (common) explicit-size case.
  */
+function SizelessShapeViewPlain({
+  shape,
+  color,
+  morphTo,
+  morphDuration = 900,
+  morphPointCount,
+  style,
+  onLayout,
+  measuredSize,
+  wrapperRef,
+  handleLayout,
+  ...rest
+}: Omit<ShapeViewProps, 'size' | 'progress'> & {
+  measuredSize: number | undefined;
+  wrapperRef: React.RefObject<View | null>;
+  handleLayout: (event: LayoutChangeEvent) => void;
+}) {
+  const nativeProps = buildNativeProps({
+    shape,
+    morphTo,
+    morphDuration,
+    morphPointCount,
+    color,
+    resolvedSize: measuredSize,
+  });
+
+  return (
+    <View
+      {...rest}
+      ref={wrapperRef}
+      style={[styles.fill, style]}
+      onLayout={handleLayout}
+    >
+      {nativeProps && (
+        <NativeShapeView
+          style={{
+            width: measuredSize,
+            height: measuredSize,
+            maxWidth: '100%',
+            maxHeight: '100%',
+          }}
+          {...nativeProps}
+        />
+      )}
+    </View>
+  );
+}
+
 function SizelessShapeViewReanimated({
   shape,
   color,
@@ -298,13 +346,12 @@ function SizelessShapeViewReanimated({
   handleLayout,
   ...rest
 }: Omit<ShapeViewProps, 'size'> & {
+  progress: SharedValue<number>;
   measuredSize: number | undefined;
   wrapperRef: React.RefObject<View | null>;
   handleLayout: (event: LayoutChangeEvent) => void;
 }) {
-  const local = useSharedValue(0);
-  const driver = progress ?? local;
-  const animatedProps = useAnimatedProps(() => ({ progress: driver.value }));
+  const animatedProps = useAnimatedProps(() => ({ progress: progress.value }));
 
   const nativeProps = buildNativeProps({
     shape,
@@ -339,59 +386,6 @@ function SizelessShapeViewReanimated({
   );
 }
 
-function SizelessShapeViewReactProgress({
-  shape,
-  color,
-  morphTo,
-  progress,
-  morphDuration = 900,
-  morphPointCount,
-  style,
-  onLayout,
-  measuredSize,
-  wrapperRef,
-  handleLayout,
-  ...rest
-}: Omit<ShapeViewProps, 'size'> & {
-  measuredSize: number;
-  wrapperRef: React.RefObject<View | null>;
-  handleLayout: (event: LayoutChangeEvent) => void;
-}) {
-  const progressValue = useProgressReactState(progress!);
-
-  const nativeProps = buildNativeProps({
-    shape,
-    morphTo,
-    progress,
-    morphDuration,
-    morphPointCount,
-    color,
-    resolvedSize: measuredSize,
-    progressValue,
-  });
-
-  return (
-    <View
-      {...rest}
-      ref={wrapperRef}
-      style={[styles.fill, style]}
-      onLayout={handleLayout}
-    >
-      {nativeProps && (
-        <NativeShapeView
-          style={{
-            width: measuredSize,
-            height: measuredSize,
-            maxWidth: '100%',
-            maxHeight: '100%',
-          }}
-          {...nativeProps}
-        />
-      )}
-    </View>
-  );
-}
-
 function SizelessShapeView(props: Omit<ShapeViewProps, 'size'>) {
   const [measuredSize, setMeasuredSize] = React.useState<number | undefined>(
     undefined
@@ -410,10 +404,11 @@ function SizelessShapeView(props: Omit<ShapeViewProps, 'size'>) {
     [props.onLayout]
   );
 
-  if (PROGRESS_VIA_REACT_STATE && props.progress && measuredSize != null) {
+  if (props.progress) {
     return (
-      <SizelessShapeViewReactProgress
+      <SizelessShapeViewReanimated
         {...props}
+        progress={props.progress}
         measuredSize={measuredSize}
         wrapperRef={wrapperRef}
         handleLayout={handleLayout}
@@ -422,7 +417,7 @@ function SizelessShapeView(props: Omit<ShapeViewProps, 'size'>) {
   }
 
   return (
-    <SizelessShapeViewReanimated
+    <SizelessShapeViewPlain
       {...props}
       measuredSize={measuredSize}
       wrapperRef={wrapperRef}

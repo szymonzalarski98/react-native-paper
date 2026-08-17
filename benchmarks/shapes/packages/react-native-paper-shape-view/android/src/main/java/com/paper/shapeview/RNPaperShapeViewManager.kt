@@ -28,15 +28,15 @@ class RNPaperShapeViewManager : SimpleViewManager<RNPaperShapeView>(),
     RNPaperShapeView(context)
 
   override fun setPathData(view: RNPaperShapeView, value: ReadableArray?) {
-    view.setPathData(value?.toFloatArray())
+    view.setPathData(value?.toFloatArrayCopy())
   }
 
   override fun setFromPathData(view: RNPaperShapeView, value: ReadableArray?) {
-    view.setFromPathData(value?.toFloatArray())
+    view.setFromPathData(value?.toFloatArrayCopy())
   }
 
   override fun setToPathData(view: RNPaperShapeView, value: ReadableArray?) {
-    view.setToPathData(value?.toFloatArray())
+    view.setToPathData(value?.toFloatArrayCopy())
   }
 
   @ReactProp(name = "progress", defaultFloat = 0f)
@@ -53,11 +53,11 @@ class RNPaperShapeViewManager : SimpleViewManager<RNPaperShapeView>(),
   }
 
   override fun setVertices(view: RNPaperShapeView, value: ReadableArray?) {
-    view.setVertices(value?.toFloatArray())
+    view.setVertices(value)
   }
 
   override fun setCornerRadii(view: RNPaperShapeView, value: ReadableArray?) {
-    view.setCornerRadii(value?.toFloatArray())
+    view.setCornerRadii(value)
   }
 
   @ReactProp(name = "shapeSize", defaultFloat = 0f)
@@ -70,11 +70,11 @@ class RNPaperShapeViewManager : SimpleViewManager<RNPaperShapeView>(),
   }
 
   override fun setMorphToVertices(view: RNPaperShapeView, value: ReadableArray?) {
-    view.setMorphToVertices(value?.toFloatArray())
+    view.setMorphToVertices(value)
   }
 
   override fun setMorphToCornerRadii(view: RNPaperShapeView, value: ReadableArray?) {
-    view.setMorphToCornerRadii(value?.toFloatArray())
+    view.setMorphToCornerRadii(value)
   }
 
   @ReactProp(name = "morphPointCount", defaultInt = 32)
@@ -92,5 +92,5 @@ class RNPaperShapeViewManager : SimpleViewManager<RNPaperShapeView>(),
   }
 }
 
-private fun ReadableArray.toFloatArray(): FloatArray =
+private fun ReadableArray.toFloatArrayCopy(): FloatArray =
   FloatArray(size()) { i -> getDouble(i).toFloat() }
