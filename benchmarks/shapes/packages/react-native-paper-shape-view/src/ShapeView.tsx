@@ -53,7 +53,7 @@ export type ShapeViewProps = Omit<ViewProps, 'children'> & {
   progress?: SharedValue<number>;
   /** Without `progress`: native runs the morph on a loop, autoreversing, over this many ms. */
   morphDuration?: number;
-  /** Points both endpoints are resampled to. Defaults to the larger endpoint's vertex count. */
+  /** Points both endpoints are resampled to. Defaults to 32. Higher = smoother morph, more GPU. */
   morphPointCount?: number;
 };
 
@@ -71,6 +71,8 @@ let nextShapeId = 0;
  */
 const slimSeenThisCommit = new Set<string>();
 let slimClearScheduled = false;
+const geometrySent = new Set<string>();
+const EMPTY_FLOATS: number[] = [];
 
 function shapeGeometryWarm(shapeId: string): boolean {
   const warm = slimSeenThisCommit.has(shapeId);
@@ -84,6 +86,12 @@ function shapeGeometryWarm(shapeId: string): boolean {
       slimClearScheduled = false;
     });
   }
+  return warm;
+}
+
+function shapeGeometrySent(shapeId: string): boolean {
+  const warm = geometrySent.has(shapeId);
+  if (!warm) geometrySent.add(shapeId);
   return warm;
 }
 
@@ -156,38 +164,48 @@ function buildNativeProps(args: NativePropsArgs) {
   const shapeId = nativeSize == null ? undefined : `${from.id}@${nativeSize}`;
   if (shapeId == null || nativeSize == null) return null;
 
-  // Prop slimming is static-mount only. Morph (especially progress-driven catalog legs) must
-  // always ship full vertex arrays — omitting them leaves stale shadow-node vectors attached to a
-  // new shapeId (Fabric does not clear unset props), which rebuilds/caches the wrong geometry.
+  // Static: omit arrays for sibling views in the same commit (microtask-cleared).
+  // Android morph: after a shapeId has been sent once, send [] so Fabric clears stale
+  // shadow-node vectors. Native then resolves from pathCache (128). Omitting the prop
+  // is unsafe — Fabric keeps the previous arrays and would rebuild the wrong shape.
   const slimStatic = !morphTo && progress == null;
-  const fromWarm = slimStatic && shapeGeometryWarm(shapeId);
+  const slimMorph = Platform.OS === 'android' && morphTo != null;
+  const fromWarm = slimMorph
+    ? shapeGeometrySent(shapeId)
+    : slimStatic && shapeGeometryWarm(shapeId);
 
   const morphToShapeId = to ? `${to.id}@${nativeSize}` : undefined;
   const morphToWarm =
-    slimStatic && morphToShapeId != null && shapeGeometryWarm(morphToShapeId);
+    morphToShapeId != null &&
+    (slimMorph
+      ? shapeGeometrySent(morphToShapeId)
+      : slimStatic && shapeGeometryWarm(morphToShapeId));
+
+  const fromGeometry = fromWarm
+    ? slimMorph
+      ? { vertices: EMPTY_FLOATS, cornerRadii: EMPTY_FLOATS }
+      : {}
+    : { vertices: from.vertices, cornerRadii: from.cornerRadii };
+  const toGeometry =
+    morphToShapeId == null
+      ? {}
+      : morphToWarm
+        ? slimMorph
+          ? { morphToVertices: EMPTY_FLOATS, morphToCornerRadii: EMPTY_FLOATS }
+          : {}
+        : {
+            morphToVertices: to!.vertices,
+            morphToCornerRadii: to!.cornerRadii,
+          };
 
   return {
     shapeId,
     shapeSize: nativeSize,
-    ...(!fromWarm ? { vertices: from.vertices, cornerRadii: from.cornerRadii } : {}),
+    ...fromGeometry,
     color,
-    ...(morphToShapeId
-      ? {
-          morphToShapeId,
-          ...(!morphToWarm
-            ? {
-                morphToVertices: to!.vertices,
-                morphToCornerRadii: to!.cornerRadii,
-              }
-            : {}),
-        }
-      : {}),
+    ...(morphToShapeId ? { morphToShapeId, ...toGeometry } : {}),
     // Resampling below an endpoint's own vertex count loses detail (petal tips, star points).
-    morphPointCount:
-      morphPointCount ??
-      (morphTo
-        ? Math.max(32, shape.vertices.length, morphTo.vertices.length)
-        : undefined),
+    morphPointCount: morphTo ? (morphPointCount ?? 32) : undefined,
     // 0 is native's "externally driven" sentinel — kept out of the public API.
     morphDurationMs: to ? (progress ? 0 : morphDuration) : undefined,
     animatedProps: progress ? animatedProps : undefined,

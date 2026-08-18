@@ -326,10 +326,9 @@ export const REAL_SHAPES = {
 /**
  * Stable cycling order for the `'catalog'` benchmark scenario (see `geometry.ts`) — one shape
  * per grid cell, `REAL_SHAPES_ORDER[i % REAL_SHAPES_ORDER.length]`, instead of the same 1-2
- * shapes repeated `count` times. Deliberately >32 entries: `RNPaperShapeView.kt`/`.mm`'s native
- * path cache (`LruCache`/`NSCache`) is capacity 32, so cycling through all of `REAL_SHAPES`
- * guarantees real cache-eviction churn at scale, which `simple`/`complex` alone can never
- * trigger.
+ * shapes repeated `count` times. Originally >32 entries to evict a 32-slot native path cache.
+ * Android `pathCache` is now 128 (catalog ids stay warm); iOS `NSCache` is 64. Cycling all of
+ * `REAL_SHAPES` still exercises pair-align cost that `simple`/`complex` never hit.
  */
 export const REAL_SHAPES_ORDER = Object.keys(
   REAL_SHAPES

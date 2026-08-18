@@ -12,8 +12,8 @@ export type Point = { x: number; y: number };
 
 // 'catalog' is a third, orthogonal scenario: instead of one scenario shape repeated `count`
 // times, each grid cell gets a different real shape cycling through `realShapes.ts`'s
-// `REAL_SHAPES_ORDER` (see that file) — mount-only, not part of `SHAPE_SCENARIOS` below, since
-// there's no single `ShapeScenario` for it.
+// `REAL_SHAPES_ORDER` (see that file). It is not mount-only — morph mode cycles the catalog
+// per cell. Not part of `SHAPE_SCENARIOS` below; there is no single `ShapeScenario` for it.
 export type ShapeScenarioName = 'simple' | 'complex' | 'catalog';
 
 export type ShapeScenario = {

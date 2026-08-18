@@ -6,9 +6,11 @@ Standalone benchmark comparing native renderers for the MD3 Expressive shape lib
 (`packages/react-native-paper-shape-view/`) that draws shapes via the platform's own vector-drawing
 stack (`android.graphics.Path`/`Canvas` on Android, `CAShapeLayer`/`CGPath` on iOS) instead of
 bundling a second graphics engine. `skia-single`/`svg-single` are fairness variants of `skia`/`svg`
-that remove a measurement artifact — see "Fairness variants" below. See `../../results/RESULTS.md`
-for the current numbers and `RESULTS.md`'s methodology section for what each number does and
-doesn't mean.
+that remove a measurement artifact — see "Fairness variants" below.
+
+**Which renderer to ship:** [`docs/renderer-decision.md`](docs/renderer-decision.md) — A12 overlay
+FPS (not JSON `metric: "frame"`) plus isolated mount/heap. July rows in `results/RESULTS.md` are
+an archive; do not mix them into that decision table.
 
 ## Why this is a separate package
 
@@ -37,10 +39,10 @@ Each scenario runs at **1, 20, 100** concurrent shapes on screen.
 A third scenario, `catalog`, cycles through all 34 shapes in `src/shared/realShapes.ts`'s
 `REAL_SHAPES` — one different shape per grid cell (`REAL_SHAPES_ORDER[i % 34]`) instead of
 repeating `simple`/`complex` `count` times. Purpose: `simple`/`complex` alone can never exercise
-cache eviction in the native `custom`/`custom-v2` path cache (`LruCache`/`NSCache`, capacity 32 —
-see `RNPaperShapeView.kt`/`.mm`), because only 2 distinct shapes are ever mounted across an entire
-run. 34 unique shapes exceeds that capacity, so `catalog` at `count ≥ 33` guarantees real
-cache-miss/rebuild churn. Most of these 34 shapes are sampled from Figma SVG exports via
+cache eviction in the native `custom`/`custom-v2` path cache, because only 2 distinct shapes are
+ever mounted across an entire run. Android `pathCache` is **128** (so 34 catalog ids do not evict);
+iOS `NSCache` `countLimit` is 64. The old 32-slot stress (`catalog` at `count ≥ 33`) is a
+historical note, not the production Android size. Most of these 34 shapes are sampled from Figma SVG exports via
 `svgToShape/svg-to-shape.js` (approximate: 60 evenly-spaced points, uniform guessed corner
 rounding), not exact MD3 control-point data like `circle`/`flower`/`sunny`'s AndroidX-derived
 entries in the same file — their license/provenance hasn't been verified, so confirm that before
@@ -88,11 +90,21 @@ The July 2026 baseline in `results/baseline/` covers **`simple`/`complex` only**
 
 ## Running the in-app metrics (mount latency, frame timing, memory)
 
-**Every number that goes into `results/results.json` must come from a Release/production build.**
+**Every number that goes into a ship-decision file must come from a Release/production build.**
 Dev builds carry Metro's dev bundle overhead (no minification, `__DEV__` branches, Reanimated's
-dev logging) which skews every one of these metrics. The app shows a red warning banner and only
-lets you export when running in `__DEV__` so you don't forget, but it can't stop you from copying a
-dev-mode reading into the report by hand — don't.
+dev logging) which skews every metric. The app shows a red banner and **refuses to export** in
+`__DEV__`.
+
+**Ship decision is not "Run full suite".** Full suite walks every approach in one process
+(`isolation: "in-session"`) — heap, native caches, and thermal leak across renderers. For
+SVG vs Skia vs custom v1 vs custom v2 on a real phone (Samsung A12):
+
+1. Force-stop → launch → pick **one** approach → **Run isolated catalog** (×1 / ×20 / ×100).
+2. Export (`isolation: "process"`). Save as `results/android/a12-<approach>.json`.
+3. Force-stop. Next approach. See `results/android/README.md`.
+
+`js_heapSize` memory rows are the Hermes JS heap, not process RAM. Do not rank approaches by
+them unless each approach had its own cold start (isolated catalog does).
 
 - **iOS**: `yarn ios:release` (or build/run a Release scheme from Xcode)
 - **Android**: `yarn android:release` (or a Release variant from Android Studio)
@@ -111,8 +123,10 @@ In the app: pick an approach / scenario / count / mode, then:
 1. **"Run mount benchmark (20x)"** — remounts the screen 20 times, discards the first 3 as
    JIT/shader warm-up, and reports median + p90 layout-commit time (plus a web-only paint proxy).
    Automatically appends a `metric: "mount"` record.
-2. Switch **Mode** to `morph`, then **"Record frames (5s)"** — samples frame deltas for 5 seconds
-   while the shape morphs `simple ↔ complex`, and appends a `metric: "frame"` record.
+2. Switch **Mode** to `morph`, then **"Record frames (5s)"** — 5 seconds of morph. The in-app
+   `value` is a UI-thread worklet average (`useFrameCallback`). It can stay ~60 while shapes
+   are frozen. For display FPS on Android Release use `dumpsys gfxinfo` or the on-screen
+   GPU bars (see `results/android/README.md`).
 3. **"Sample memory"** — samples the JS heap before and after a GC-friendly delay, and appends a
    `metric: "memory"` record. Reports `source: "unsupported"` rather than a fabricated number on
    any runtime lacking the relevant API (Safari/Firefox on web; non-Hermes on native).
@@ -121,23 +135,25 @@ In the app: pick an approach / scenario / count / mode, then:
    against any other approach) is only meaningful if each was measured in **its own fresh app
    session** (kill and relaunch between approaches), not read off the same "Run full suite" pass.
    Record which methodology a given row used in `results/RESULTS.md`.
-4. **"Copy results to clipboard"** — copies the accumulated records as a JSON array to the system
-   clipboard (via `expo-clipboard`) and also logs it to the console, in case the clipboard isn't
-   reachable from wherever you're pasting (e.g. a remote simulator). Paste that array into
-   `results/results.json` (merge with the existing array, don't overwrite it), then regenerate the
-   tables in `results/RESULTS.md` by hand from the merged data.
+4. **"Copy results to clipboard"** — Release only (disabled in `__DEV__`). Copies the accumulated
+   records as JSON. Isolated-catalog exports go in `results/android/a12-<approach>.json` (see
+   that folder's README). Do not merge `in-session` full-suite rows into a ship table.
 
-### "Run full suite" — one press, every combination
+### "Run isolated catalog" — ship-decision pass (one approach)
 
-The button below the manual controls runs mount + frames + memory for every
-approach × scenario × count combination (`skia`/`svg`/`custom`/`custom-v2`/`skia-single`/
-`svg-single` × `simple`/`complex` × `1`/`20`/`100` on native — `custom-v2` has no web build (a
-Fabric component has no web payload) and is omitted there, so web runs `svg`/`custom`/`svg-single`
-only) sequentially, appending a record for each step as it goes. Every control is disabled while it
-runs; pressing the button again asks it to stop after the step in progress. Still subject to the
-Release-build rule above — a `__DEV__` banner is shown, but the suite doesn't block on it. Six
-approaches means the suite is twice as long as before — see "Memory must be measured in isolation"
-below before trusting a single-session run's memory rows.
+Runs mount + frames + memory for **catalog** at 1 / 20 / 100 on the currently selected approach
+only. Records get `isolation: "process"` and a per-process `runId`. Refuses to start if this
+process already has records (export, force-stop, relaunch). After it finishes, export and
+force-stop before switching renderer. That is the only in-app path that is valid for a production
+choice.
+
+### "Run full suite" — smoke only, not a ship decision
+
+Walks every approach × scenario × count (`skia`/`svg`/`custom`/`custom-v2`/`skia-single`/
+`svg-single` × `simple`/`complex`/`catalog` × `1`/`20`/`100` on native). Every record is tagged
+`isolation: "in-session"`. Export warns that the buffer is contaminated. Use this to see whether
+the harness still runs, not to pick a renderer. Six approaches means a long session — later
+approaches inherit heap, caches, and heat from earlier ones.
 
 Each iteration changes approach/scenario/count, waits ~300ms for the new screen to mount and its
 shaders/JIT to warm up, then runs the mount benchmark, switches to `morph` mode, records frames,

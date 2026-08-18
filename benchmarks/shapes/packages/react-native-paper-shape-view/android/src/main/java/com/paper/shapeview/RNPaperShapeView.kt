@@ -254,33 +254,30 @@ class RNPaperShapeView(context: Context) : View(context) {
       }
     }
 
-    val radii = cornerRadii ?: cornerRadiiRaw?.toFloatArrayCopy() ?: FloatArray(0)
-    cornerRadii = radii
+    val radii = cornerRadiiRaw.toNonEmptyFloats() ?: cornerRadii ?: FloatArray(0)
+    if (radii.isNotEmpty()) cornerRadii = radii
     val size = shapeSize
 
     if (hasMorph) {
-      val verts = vertices ?: verticesRaw?.toFloatArrayCopy()
-      vertices = verts
-      val toVerts = morphToVertices ?: morphToVerticesRaw?.toFloatArrayCopy() ?: FloatArray(0)
-      morphToVertices = toVerts
-      val toRadii = morphToCornerRadii ?: morphToCornerRadiiRaw?.toFloatArrayCopy() ?: FloatArray(0)
-      morphToCornerRadii = toRadii
-      val fromKey = shapeId ?: verts?.takeIf { it.isNotEmpty() }?.let { fallbackKey(it, radii, size) } ?: return
-      val toKey = morphToShapeId ?: if (toVerts.isNotEmpty()) fallbackKey(toVerts, toRadii, size) else return
+      val verts = verticesRaw.toNonEmptyFloats() ?: vertices?.takeIf { it.isNotEmpty() }
+      if (verts != null) vertices = verts
+      val toVerts = morphToVerticesRaw.toNonEmptyFloats() ?: morphToVertices?.takeIf { it.isNotEmpty() }
+      if (toVerts != null) morphToVertices = toVerts
+      val toRadii = morphToCornerRadiiRaw.toNonEmptyFloats() ?: morphToCornerRadii?.takeIf { it.isNotEmpty() }
+      if (toRadii != null) morphToCornerRadii = toRadii
+      val fromKey = shapeId ?: verts?.let { fallbackKey(it, radii, size) } ?: return
+      val toKey = morphToShapeId ?: toVerts?.let { fallbackKey(it, toRadii ?: FloatArray(0), size) } ?: return
       val isNewPair = fromKey != lastMorphFromKey || toKey != lastMorphToKey
 
       val fromExact = cachedExactCubics(fromKey)
-        ?: verts?.takeIf { it.isNotEmpty() }?.let { exactCubicsFor(fromKey, it, radii, size) }
+        ?: verts?.let { exactCubicsFor(fromKey, it, radii, size) }
         ?: return
       val toExact = cachedExactCubics(toKey)
-        ?: toVerts.takeIf { it.isNotEmpty() }?.let { exactCubicsFor(toKey, it, toRadii, size) }
+        ?: toVerts?.let { exactCubicsFor(toKey, it, toRadii ?: FloatArray(0), size) }
         ?: return
-      val targetCount = maxOf(fromExact.size, toExact.size) / 8
-      val fromEq = NativeShapeGeometry.equalizeCubicsDeCasteljau(fromExact, targetCount)
-      val toEq = NativeShapeGeometry.equalizeCubicsDeCasteljau(toExact, targetCount)
-
-      v2FromCubics = fromEq
-      v2ToCubics = NativeShapeGeometry.alignForMorph(fromEq, toEq)
+      val pair = alignedMorphPair(fromKey, toKey, fromExact, toExact, morphPointCount)
+      v2FromCubics = pair.from
+      v2ToCubics = pair.to
 
       // Keys only after cubics exist — updating earlier made `isPendingSync()` false while
       // `onDraw` still lerped stale endpoints (the Android-only half of the Reanimated race).
@@ -384,9 +381,38 @@ class RNPaperShapeView(context: Context) : View(context) {
      * and the array together — no separate unbounded side table (see plan item 3: the old
      * `pathCacheData` `HashMap` was never evicted).
      */
-    private val pathCache = object : LruCache<String, PathEntry>(32) {}
+    private val pathCache = object : LruCache<String, PathEntry>(128) {}
 
     private class PathEntry(val cubics: FloatArray, val path: Path)
+
+    // Equalize+align is O(n²) and runs on every catalog leg. Same pair (circle→flower @ size)
+    // comes back every 34×700 ms — cache the result. 64 holds one full catalog cycle.
+    private class AlignedPair(val from: FloatArray, val to: FloatArray)
+    private val alignedPairCache = object : LruCache<String, AlignedPair>(64) {}
+
+    private fun alignedMorphPair(
+      fromKey: String,
+      toKey: String,
+      fromExact: FloatArray,
+      toExact: FloatArray,
+      pointCount: Int,
+    ): AlignedPair {
+      val cap = pointCount.coerceAtLeast(1)
+      val cacheKey = "$fromKey->$toKey@$cap"
+      alignedPairCache.get(cacheKey)?.let { return it }
+      val fromSrc =
+        if (fromExact.size / 8 > cap) NativeShapeGeometry.resampleForMorph(fromExact, cap)
+        else fromExact
+      val toSrc =
+        if (toExact.size / 8 > cap) NativeShapeGeometry.resampleForMorph(toExact, cap)
+        else toExact
+      val targetCount = maxOf(fromSrc.size, toSrc.size) / 8
+      val fromEq = NativeShapeGeometry.equalizeCubicsDeCasteljau(fromSrc, targetCount)
+      val toEq = NativeShapeGeometry.equalizeCubicsDeCasteljau(toSrc, targetCount)
+      val pair = AlignedPair(fromEq, NativeShapeGeometry.alignForMorph(fromEq, toEq))
+      alignedPairCache.put(cacheKey, pair)
+      return pair
+    }
 
     /**
      * Verifies the cached entry's own descriptor before trusting a key match — [cacheKey] is a
@@ -505,3 +531,8 @@ class RNPaperShapeView(context: Context) : View(context) {
 
 private fun ReadableArray.toFloatArrayCopy(): FloatArray =
   FloatArray(size()) { i -> getDouble(i).toFloat() }
+
+private fun ReadableArray?.toNonEmptyFloats(): FloatArray? {
+  if (this == null || size() == 0) return null
+  return toFloatArrayCopy()
+}

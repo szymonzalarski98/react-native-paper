@@ -7,19 +7,53 @@ through the platform's own vector stack instead of bundling a graphics engine. S
 `../packages/react-native-paper-shape-view/`, `../README.md`, and the API proposal in
 `../docs/RFC-shapes-api.md`.
 
-Numbers below are derived from `results.json` (the append-only source of truth). Don't hand-edit a
-table here without updating that file.
+## A12 catalog overlay (Aug 2026) — ship decision
+
+**Paper ships custom-v2.** Evidence is the operator overlay on **catalog morph**, Samsung A12
+(`samsung SM-A125F`), Release — not the July `results.json` rows below, and not in-app
+`metric: "frame"`. Narrative: [`../docs/renderer-decision.md`](../docs/renderer-decision.md).
+
+**JS** = `requestAnimationFrame` / 1 s (`FpsCounter`). **UI** = Choreographer (`UiFpsCounter` /
+`FpsModule`). Eyes in the last column.
+
+| Approach | JS | UI | Eyes | Call |
+|---|---|---|---|---|
+| Skia | 11 | 12 | big lag | no |
+| SVG | 15 | 19 | big lag | no |
+| svg-single | 15 | 19 | same as SVG | no |
+| skia-single | — | — | rejected earlier | out |
+| custom v1 | 36 | 59 | lag + wrong morphs | no — UI 59 is a lie |
+| custom-v2 (before opts) | 48 | 54 | smooth, no bugs | candidate |
+| **custom-v2 (after opts)** | **55** | **59** | still smooth | **ship** |
+
+v2 opts that landed: `alignedPairCache`, morph cap 32 cubics, Android slim (`[]` after a warm
+`shapeId`; do not omit — Fabric keeps stale arrays) with `pathCache` **128**.
+
+Mount and JS heap for the same isolated A12 runs are in `renderer-decision.md` (sourced from
+`android/new/*.json`). Do not quote `metric: "frame"` from those files.
+
+Paper UI is 1–5 icons (max ~20). Catalog ×20-ish on A12 at 55 | 59 is the gate that was run.
+Catalog ×100 was never re-measured with this overlay.
+
+## July 2026 archive (pre-catalog / pre-overlay)
+
+The tables below are the **July Xiaomi + iPhone simulator** archive (`simple`/`complex`, mostly
+no catalog). They are not the ship decision. Do not merge them into the A12 overlay table.
+
+Numbers in this archive are derived from `results.json`. Don't hand-edit a table here without
+updating that file.
 
 ## This snapshot
 
-**813 records total**, all `buildMode: "release"`, RN 0.85.3. The **authoritative dataset is the
-final 2026-07-30 pair of runs** (`note: "post v2 geometry-cache fix"`), which for the first time in
+**813 records total**, all `buildMode: "release"`, RN 0.85.3. This is the **July 2026 archive**,
+not the A12 overlay ship table. The July dataset is the
+final 2026-07-30 pair of runs (`note: "post v2 geometry-cache fix"`), which for the first time in
 this benchmark's history has **recorded device provenance on both platforms**:
 
 | Dataset | Device | Records | Status |
 |---|---|---|---|
-| Android | **Xiaomi Mi A2 Lite, Android 10** (real hardware, mid-range, ~2018) | 108 | ✅ authoritative |
-| iOS | **iPhone 17 Pro simulator, iOS 26**, Release build | 108 | ✅ authoritative |
+| Android | **Xiaomi Mi A2 Lite, Android 10** (real hardware, mid-range, ~2018) | 108 | archive — pre-catalog / pre-overlay |
+| iOS | **iPhone 17 Pro simulator, iOS 26**, Release build | 108 | archive — pre-catalog / pre-overlay |
 | Android + iOS (earlier same-day) | same two devices, before the `custom-v2` cache fix | 216 | kept — used as the before/after and run-to-run spread reference |
 | Android (earliest same-day) | Xiaomi Mi A2 Lite, Android 10 | 108 | kept as a third Android reproducibility point |
 | Android / iOS (historical) | `"…simulator/device"` — provenance unknown | 216 | ⚠️ superseded, see below |
@@ -29,7 +63,7 @@ this benchmark's history has **recorded device provenance on both platforms**:
 Having three Android runs and two iOS runs of the same code is what makes the run-to-run spread
 visible, and it is **larger than expected** — see [Fix effect vs. noise](#fix-effect-vs-noise).
 
-Coverage in each authoritative dataset is complete: **6 approaches** (`skia` / `svg` / `custom` /
+Coverage in each July dataset is complete: **6 approaches** (`skia` / `svg` / `custom` /
 `custom-v2` / `skia-single` / `svg-single`) × 2 scenarios (`simple`/`complex`) × 3 counts
 (1/20/100) × 3 metrics (mount/frame/memory).
 
