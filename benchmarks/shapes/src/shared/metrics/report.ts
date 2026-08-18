@@ -11,6 +11,8 @@ export type Approach =
   | 'svg-single';
 export type MetricName = 'mount' | 'frame' | 'memory' | 'bundleSize';
 export type BuildMode = 'release' | 'dev';
+/** `process` = this approach is the only one measured since app start (force-stop between). */
+export type Isolation = 'process' | 'in-session';
 
 export type ResultRecord = {
   approach: Approach;
@@ -25,6 +27,9 @@ export type ResultRecord = {
   buildMode: BuildMode;
   rnVersion: string;
   timestamp: string;
+  /** One id per app process — same value on every record from that launch. */
+  runId: string;
+  isolation: Isolation;
 };
 
 const RN_VERSION = '0.85.3';
@@ -46,6 +51,8 @@ export function buildResultRecord(input: {
   device: string;
   buildMode: BuildMode;
   timestamp: string;
+  runId: string;
+  isolation: Isolation;
 }): ResultRecord {
   return {
     ...input,

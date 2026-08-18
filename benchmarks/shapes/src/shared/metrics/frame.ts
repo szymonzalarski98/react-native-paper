@@ -39,7 +39,6 @@ export function summarizeFrameDeltas(
   const avg = fpsSamples.reduce((sum, v) => sum + v, 0) / fpsSamples.length;
   const p10Index = Math.floor(fpsSamples.length * 0.1);
   const dropped = deltasMs.filter((d) => d > DROPPED_FRAME_THRESHOLD_MS).length;
-
   return {
     averageFps: avg,
     p10Fps: fpsSamples[p10Index],
@@ -88,9 +87,15 @@ export function useNativeFrameRecorder(
   }, false);
 
   useEffect(() => {
+    if (active) {
+      deltas.value = [];
+      lastTs.value = null;
+      startTs.value = null;
+      done.value = false;
+    }
     frameCallback.setActive(active);
     return () => frameCallback.setActive(false);
-  }, [active, frameCallback]);
+  }, [active, frameCallback, deltas, lastTs, startTs, done]);
 }
 
 /**
